@@ -74,6 +74,31 @@ def test_valid_session_passes_preflight(app, state):
     assert resp.headers["content-type"].startswith("text/event-stream")
 
 
+def test_live_702_not_authenticated_rejects_session():
+    """VHC 8.15.1 returns result 702 'not authenticated' for dead sessions
+    (verified live) - it must be rejected up front like 501/9/701, not let
+    the turn start."""
+    from mcp.jelastic_client import RESULT_CODE_MAP, SessionExpiredError
+    assert RESULT_CODE_MAP[702] is SessionExpiredError
+
+    def handler(request):
+        return httpx.Response(200, json={
+            "result": 702, "source": "JEL",
+            "error": "not authenticated (device signature)"})
+
+    from agent import main as agent_main
+    from agent.config import Settings
+    agent_app = agent_main.create_app(
+        Settings(llm_model="test-model", llm_api_key="test-key"),
+        transport=httpx.MockTransport(handler),
+        llm_factory=lambda: FakeLLM(FINISH))
+    resp = _run(_post(agent_app, "/api/chat", {"message": "hi"},
+                      {"X-Jelastic-Host": "http://platform.test",
+                       "X-Jelastic-Session": "dead-token"}))
+    assert resp.status_code == 401
+    assert resp.json()["code"] in ("session_expired", "auth_failed")
+
+
 # --- LLM failures surface as SSE error events -------------------------------
 
 class ExplodingLLM:

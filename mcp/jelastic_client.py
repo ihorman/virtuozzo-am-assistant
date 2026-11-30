@@ -117,14 +117,16 @@ class OperationTimeout(Exception):
 #: result code -> exception class (codes not listed raise :class:`JelasticError`)
 #:
 #: Codes verified live on VHC 8.15.1: 0 ok, 3 invalid parameter, 11 not found
-#: (ghost env), 705 no rights, 724 "Confirmation failed" (deleteenv without
-#: passphrase), 1102, 2002, 2314 domain taken, 2391, 4099 deploy failed.
+#: (ghost env), 702 "not authenticated" (bad/expired session), 705 no rights,
+#: 724 "Confirmation failed" (deleteenv without passphrase), 1102, 2002,
+#: 2314 domain taken, 2391, 4099 deploy failed.
 RESULT_CODE_MAP: dict[int, type] = {
     3: InvalidParameterError,
     9: SessionExpiredError,
     11: EnvironmentNotFoundError,
     501: SessionExpiredError,
     701: AuthFailedError,
+    702: SessionExpiredError,
     724: InvalidParameterError,
     2212: DeleteInProgressError,
     2314: DomainUnavailableError,

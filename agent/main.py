@@ -129,8 +129,16 @@ def create_app(settings: Optional[Settings] = None, *,
             result = ("platform_unreachable",
                       "the platform could not be reached — try again in "
                       "a moment", 502)
-        except JelasticError:
-            result = None   # platform quirk, not auth: let the turn proceed
+        except JelasticError as exc:
+            # Unmapped platform codes still must not let a dead session
+            # through: auth-shaped failures are rejected, the rest pass.
+            if any(w in str(exc).lower()
+                   for w in ("auth", "session", "not authenticated")):
+                result = ("auth_failed",
+                          "the platform rejected this session — re-open the "
+                          "dashboard and sign in again", 401)
+            else:
+                result = None   # platform quirk, not auth: let the turn proceed
         finally:
             try:
                 await client.aclose()
