@@ -20,12 +20,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import time
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from mcp.jelastic_client import (AuthFailedError, JelasticClient,
+                                 JelasticError, SessionExpiredError)
 from mcp.tools import AuthConfig, NoCredentialsError
 
 from .config import Settings
@@ -72,6 +77,68 @@ def create_app(settings: Optional[Settings] = None, *,
     app.state.transport = transport
     app.state.verifier = verifier
 
+    # -- global error handling -------------------------------------------
+    # Every failure leaves this service as contract JSON (or an SSE error
+    # event) — never a raw 500/traceback, never silence.
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(_request: Request, exc: StarletteHTTPException):
+        return _error("http_error", str(exc.detail or "request failed"),
+                      exc.status_code)
+
+    @app.exception_handler(Exception)
+    async def _unhandled(request: Request, exc: Exception):
+        logging.getLogger("vam.agent").exception(
+            "unhandled error on %s", request.url.path)
+        return _error("internal_error", "internal assistant error", 500)
+
+    # -- session preflight -------------------------------------------------
+    # The platform session is validated BEFORE the turn starts so an expired
+    # or invalid token gets one clear 401 instead of failing mid-flow.
+
+    _session_cache: dict = {}   # (host, sha256(token)) -> (checked_at, result)
+    _SESSION_TTL = 60.0
+
+    async def _check_session(auth: AuthConfig) -> Optional[tuple]:
+        """None when the session is good; else (code, message, http_status)."""
+        import hashlib
+        key = (auth.host, hashlib.sha256(auth.session.encode()).hexdigest())
+        now = time.monotonic()
+        cached = _session_cache.get(key)
+        if cached and now - cached[0] < _SESSION_TTL:
+            return cached[1]
+        client = JelasticClient(auth.host, auth.session,
+                                timeout=settings.tool_timeout,
+                                transport=transport)
+        try:
+            await client.list_envs()
+            result = None
+        except SessionExpiredError:
+            result = ("session_expired",
+                      "your platform session has expired — re-open the "
+                      "dashboard and sign in again", 401)
+        except AuthFailedError:
+            result = ("auth_failed",
+                      "the platform rejected this session — re-open the "
+                      "dashboard and sign in again", 401)
+        except httpx.TimeoutException:
+            result = ("platform_unreachable",
+                      "the platform did not answer in time — try again in "
+                      "a moment", 502)
+        except httpx.HTTPError:
+            result = ("platform_unreachable",
+                      "the platform could not be reached — try again in "
+                      "a moment", 502)
+        except JelasticError:
+            result = None   # platform quirk, not auth: let the turn proceed
+        finally:
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+        _session_cache[key] = (now, result)
+        return result
+
     def _make_llm() -> Any:
         if llm_factory is not None:
             return llm_factory()
@@ -108,6 +175,10 @@ def create_app(settings: Optional[Settings] = None, *,
             return _error("llm_not_configured",
                           "no LLM endpoint configured: set VAP_LLM_BASE_URL "
                           "and VAP_LLM_MODEL", 503)
+        session_issue = await _check_session(auth)
+        if session_issue is not None:
+            code, message, status = session_issue
+            return _error(code, message, status)
 
         try:
             body = await request.json()
@@ -180,6 +251,10 @@ def create_app(settings: Optional[Settings] = None, *,
 
     @app.post("/api/answer")
     async def answer(request: Request):
+        try:
+            AuthConfig.from_headers(request.headers)
+        except NoCredentialsError as exc:
+            return _error("no_credentials", str(exc), 401)
         try:
             body = await request.json()
         except ValueError:

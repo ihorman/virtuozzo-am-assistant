@@ -1210,25 +1210,28 @@ def test_restart_flow_end_to_end(app, state):
 
 # --- API surface (error codes, healthz) -------------------------------------
 
-def test_api_error_codes_and_healthz(app):
+def test_api_error_codes_and_healthz(app, state):
     llm = FakeLLM(FINISH)
     agent_app = make_agent(app, llm=llm, verifier=FakeVerifier())
     client = TestClient(agent_app)
+    token = make_env(state, "api-test")
 
     # missing platform credentials -> 401 no_credentials
     response = client.post("/api/chat", json={"message": "hi"})
     assert response.status_code == 401
     assert response.json()["code"] == "no_credentials"
 
-    # malformed body -> 400 bad_request
+    # malformed body -> 400 bad_request (auth runs first by design, so the
+    # session here is valid and the body check is what fires)
     response = client.post("/api/chat", json={"message": ""},
-                           headers=scenario_headers("token"))
+                           headers=scenario_headers(token))
     assert response.status_code == 400
     assert response.json()["code"] == "bad_request"
 
-    # wrong answer target -> 400 bad_request
+    # wrong answer target -> 400 bad_request (credentials required first)
     response = client.post("/api/answer", json={
-        "conversation_id": "nope", "ask_id": "ask-1", "answer": "x"})
+        "conversation_id": "nope", "ask_id": "ask-1", "answer": "x"},
+        headers=scenario_headers(token))
     assert response.status_code == 400
 
     # healthz: configured, never echoes secrets
