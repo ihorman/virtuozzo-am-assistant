@@ -76,7 +76,9 @@ async function captureSessionFromCookies(panelHost) {
 chrome.runtime.onInstalled.addListener(async () => {
   await seedPreset();
   try {
-    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+    /* Toolbar clicks route through the content script (in-page right dock);
+     * the native side panel is only the fallback on pages without it. */
+    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
   } catch (_err) {
     /* older Chromium: action click falls back to message handler below */
   }
@@ -85,7 +87,7 @@ chrome.runtime.onInstalled.addListener(async () => {
 chrome.runtime.onStartup.addListener(async () => {
   await seedPreset();
   try {
-    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
   } catch (_err) {
     /* ignore */
   }
@@ -108,7 +110,14 @@ async function openSidePanel(tabId, windowId) {
 }
 
 chrome.action.onClicked.addListener(async (tab) => {
-  if (tab && tab.id != null) await openSidePanel(tab.id, tab.windowId);
+  if (!tab || tab.id == null) return;
+  try {
+    const reply = await chrome.tabs.sendMessage(tab.id, { type: "vap-open-dock" });
+    if (reply && reply.ok) return;
+  } catch (_err) {
+    /* no content script on this page — fall back to the native side panel */
+  }
+  await openSidePanel(tab.id, tab.windowId);
 });
 
 /* ------------------------------------------------------------------ */

@@ -18,6 +18,21 @@
   "background": {
     "service_worker": "background.js"
   },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "sidepanel/sidepanel.html",
+        "sidepanel/sidepanel.js",
+        "sidepanel/sidepanel.css",
+        "lib/*",
+        "icons/*"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
+    }
+  ],
   "side_panel": {
     "default_path": "sidepanel/sidepanel.html"
   },

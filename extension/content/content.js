@@ -239,15 +239,13 @@
       const context = captureContext();
       button.disabled = true;
       try {
-        chrome.runtime.sendMessage(
-          { type: "open-sidepanel", context },
-          (reply) => {
-            /* debug hook: how the panel was opened (sidePanel | tab) */
-            host.setAttribute("data-opened",
-              (reply && reply.via) || (reply && reply.ok ? "sidePanel" : "failed"));
-            setTimeout(() => (button.disabled = false), 800);
-          }
-        );
+        chrome.runtime.sendMessage({ type: "page-context", context });
+        const token = scanPageToken();
+        if (token) chrome.runtime.sendMessage({ type: "session-token", token });
+        openDock().then(() => {
+          host.setAttribute("data-opened", "dock");
+          setTimeout(() => (button.disabled = false), 800);
+        });
       } catch (_err) {
         button.disabled = false;
       }
@@ -257,6 +255,122 @@
     shadow.appendChild(button);
     document.documentElement.appendChild(host);
     return host;
+  }
+
+  /* ---------------- right dock ---------------- */
+
+  /* The panel docks INSIDE the page on the RIGHT. Chrome's native side panel
+   * side is user-controlled (no API to move it), which opened on the left in
+   * some browsers — the in-page dock guarantees placement. */
+  const DOCK_ID = "vap-copilot-dock-root";
+  const DOCK_MIN_W = 320;
+  const DOCK_MAX_W = 720;
+  const DOCK_DEFAULT_W = 420;
+
+  async function openDock() {
+    if (document.getElementById(DOCK_ID)) return null;
+    const host = document.createElement("div");
+    host.id = DOCK_ID;
+    const shadow = host.attachShadow({ mode: "open" });
+
+    const style = document.createElement("style");
+    style.textContent = `
+      :host { all: initial; }
+      .dock {
+        position: fixed; top: 0; right: 0; height: 100vh;
+        width: var(--vap-dock-w, ${DOCK_DEFAULT_W}px);
+        z-index: 2147483646;
+        display: flex;
+        box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35);
+      }
+      .dock iframe { flex: 1; border: 0; background: transparent; }
+      .handle {
+        width: 6px; cursor: ew-resize; background: transparent;
+        flex: 0 0 6px;
+      }
+      .handle:hover { background: rgba(120, 160, 255, 0.35); }
+      .close {
+        position: absolute; top: 10px; left: -36px;
+        width: 28px; height: 28px; border-radius: 8px;
+        border: none; cursor: pointer;
+        background: rgba(20, 24, 32, 0.85); color: #fff;
+        font-size: 14px; line-height: 1;
+      }
+      .close:hover { background: rgba(52, 72, 120, 0.95); }
+    `;
+
+    const dock = document.createElement("div");
+    dock.className = "dock";
+
+    const handle = document.createElement("div");
+    handle.className = "handle";
+    handle.title = "Drag to resize";
+
+    const frame = document.createElement("iframe");
+    frame.src = chrome.runtime.getURL("sidepanel/sidepanel.html");
+    frame.title = "Virtuozzo Application Management Assistant";
+
+    const close = document.createElement("button");
+    close.className = "close";
+    close.setAttribute("aria-label", "Close assistant");
+    close.textContent = "\u2715";
+
+    dock.appendChild(handle);
+    dock.appendChild(frame);
+    dock.appendChild(close);
+    shadow.appendChild(style);
+    shadow.appendChild(dock);
+    document.documentElement.appendChild(host);
+
+    let dragging = false;
+    handle.addEventListener("mousedown", (event) => {
+      dragging = true;
+      event.preventDefault();
+      const startX = event.clientX;
+      const startW = dock.getBoundingClientRect().width;
+      const onMove = (moveEvent) => {
+        if (!dragging) return;
+        const width = Math.min(DOCK_MAX_W,
+          Math.max(DOCK_MIN_W, startW + (startX - moveEvent.clientX)));
+        dock.style.setProperty("--vap-dock-w", width + "px");
+      };
+      const onUp = () => {
+        dragging = false;
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+
+    close.addEventListener("click", () => {
+      host.remove();
+      try { chrome.storage.local.set({ vapDockOpen: false }); } catch (_err) { /* ignore */ }
+    });
+
+    try { chrome.storage.local.set({ vapDockOpen: true }); } catch (_err) { /* ignore */ }
+    return host;
+  }
+
+  /* Toolbar action routes through the content script when present so the
+   * panel is always the in-page right dock. */
+  try {
+    chrome.runtime.onMessage.addListener((message, _sender, sendReply) => {
+      if (message && message.type === "vap-open-dock") {
+        const context = captureContext();
+        try {
+          chrome.runtime.sendMessage({ type: "page-context", context });
+          const token = scanPageToken();
+          if (token) chrome.runtime.sendMessage({ type: "session-token", token });
+        } catch (_err) { /* extension reloading */ }
+        openDock();
+        sendReply({ ok: true, via: "dock" });
+        return true;
+      }
+      return undefined;
+    });
+  } catch (_err) {
+    /* extension reloading */
   }
 
   /* ---------------- boot ---------------- */
@@ -275,6 +389,13 @@
     }
 
     injectFab();
+
+    try {
+      const { vapDockOpen } = await chrome.storage.local.get("vapDockOpen");
+      if (vapDockOpen) await openDock();
+    } catch (_err) {
+      /* ignore */
+    }
 
     const context = captureContext();
     try {

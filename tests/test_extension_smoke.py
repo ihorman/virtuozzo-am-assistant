@@ -281,8 +281,34 @@ def test_fab_renders_on_mock_dashboard(browser, static_server):
     host = page.locator("#vap-copilot-fab-root")
     wait_until(lambda: host.get_attribute("data-opened"),
                message="#vap-copilot-fab-root[data-opened]")
-    opened_via = host.get_attribute("data-opened")
-    assert opened_via in ("sidePanel", "tab"), f"unexpected open path: {opened_via}"
+    assert host.get_attribute("data-opened") == "dock"
+
+    # The dock must sit flush against the RIGHT edge of the viewport.
+    frame = page.locator("#vap-copilot-dock-root iframe")
+    frame.wait_for(state="visible")
+    box = frame.bounding_box()
+    viewport_w = page.viewport_size["width"]
+    assert box["x"] + box["width"] >= viewport_w - 2, "dock is not on the right edge"
+    assert box["x"] > viewport_w - 500, "dock is not docked right"
+    shot(page, "dock-right")
+
+    # Close button removes the dock and remembers the choice.
+    page.locator("#vap-copilot-dock-root .close").click()
+    page.wait_for_selector("#vap-copilot-dock-root", state="detached")
+
+    page.reload()
+    page.wait_for_selector("#vap-fab")
+    page.wait_for_timeout(600)
+    assert page.locator("#vap-copilot-dock-root").count() == 0, \
+        "closed dock must stay closed after reload"
+
+    # Opening again and reloading keeps it open (persistence).
+    page.locator("#vap-fab").click()
+    page.wait_for_selector("#vap-copilot-dock-root iframe", timeout=5000)
+    page.reload()
+    page.wait_for_selector("#vap-fab")
+    page.wait_for_selector("#vap-copilot-dock-root iframe", timeout=5000)
+    page.close()
 
 
 # --------------------------------------------------------------------- #
