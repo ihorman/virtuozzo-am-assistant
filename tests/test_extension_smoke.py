@@ -240,9 +240,15 @@ def configure_agent(browser: Browser, agent_url: str) -> None:
     """Point the extension at the mock agent.
 
     The agent URL is intentionally not user-facing (Options shows only the
-    Platform field), so tests set it through chrome.storage directly."""
+    Platform field), so tests set it through chrome.storage directly. A
+    session token + platform host are set too — the mock agent enforces the
+    real auth contract (401 without X-Jelastic-* headers)."""
     page = browser.page_for("options/options.html", viewport={"width": 900, "height": 800})
-    page.evaluate("url => chrome.storage.sync.set({ agentUrl: url })", agent_url)
+    page.evaluate(
+        """url => Promise.all([
+            chrome.storage.sync.set({ agentUrl: url, panelHost: "https://panel.example.com" }),
+            chrome.storage.local.set({ sessionToken: "test-session-token" }),
+        ])""", agent_url)
     page.close()
 
 
@@ -490,6 +496,38 @@ def test_vhc_like_dashboard_detection_and_context(browser, agent_server,
 
     panel.close()
     page.close()
+
+
+# --------------------------------------------------------------------- #
+# 4d. JSON errors must never end in silence (user: "nothing happened")   #
+# --------------------------------------------------------------------- #
+
+def test_missing_session_shows_error_card_not_silence(browser, agent_server):
+    """Regression: a 401 JSON error body (no session) is not SSE — the turn
+    used to end silently. It must render a translated error card with an
+    Open Settings action and leave the input usable."""
+    web = browser()
+    page = web.page_for("options/options.html", viewport={"width": 900, "height": 800})
+    page.evaluate(
+        """url => Promise.all([
+            chrome.storage.sync.set({ agentUrl: url }),
+            chrome.storage.local.remove("sessionToken"),
+            chrome.storage.sync.remove("panelHost"),
+        ])""", agent_server)
+    page.close()
+
+    panel = open_sidepanel(web)
+    panel.wait_for_selector(".hero")
+    panel.fill("#input", "List my environments")
+    panel.press("#input", "Enter")
+
+    panel.wait_for_selector(".card.error")
+    assert panel.locator(".card.error").is_visible()
+    assert panel.locator(".card.error .btn",
+                         has_text="Open Settings").count() == 1
+    # the turn settled: the input accepts new messages again
+    assert panel.locator("#input").is_enabled()
+    panel.close()
 
 
 # --------------------------------------------------------------------- #

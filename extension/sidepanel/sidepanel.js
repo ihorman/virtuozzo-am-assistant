@@ -204,6 +204,7 @@
       turn,
       card: null,          // assistant text bubble (lazily created)
       text: "",            // accumulated narration
+      raw: "",             // raw response body (JSON errors are not SSE)
       typing: null,        // typing-indicator bubble while waiting
     };
 
@@ -269,11 +270,25 @@
         const convId = message.headers && message.headers["x-conversation-id"];
         if (convId && !state.conversationId) state.conversationId = convId;
       } else if (message.type === "chunk") {
+        ctx.raw += message.text || "";
         for (const event of parser.feed(message.text)) {
           handleEvent(event, ctx, showText);
         }
       } else if (message.type === "end") {
         try { port.disconnect(); } catch (_err) { /* ignore */ }
+        if (message.status >= 400) {
+          /* JSON error bodies (401 no_credentials, 503 llm_not_configured...)
+           * are not SSE — the parser sees nothing and the turn used to end in
+           * SILENCE. Surface the real reason as a translated error card. */
+          let code = "platform_error";
+          let msg = `HTTP ${message.status}`;
+          try {
+            const body = JSON.parse(ctx.raw || "");
+            code = body.code || code;
+            msg = body.message || msg;
+          } catch (_err) { /* keep the HTTP status */ }
+          renderErrorCard(turn, code, msg);
+        }
         finish();
       } else if (message.type === "error") {
         try { port.disconnect(); } catch (_err) { /* ignore */ }

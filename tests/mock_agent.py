@@ -355,6 +355,12 @@ def create_mock_agent() -> FastAPI:
 
     @app.post("/api/chat")
     async def chat(request: Request):
+        if not request.headers.get("X-Jelastic-Session") or \
+                not request.headers.get("X-Jelastic-Host"):
+            return JSONResponse(
+                {"code": "no_credentials",
+                 "message": "X-Jelastic-Host and X-Jelastic-Session headers are required"},
+                status_code=401)
         try:
             body = await request.json()
         except ValueError:
@@ -379,6 +385,12 @@ def create_mock_agent() -> FastAPI:
 
     @app.post("/api/answer")
     async def answer(request: Request):
+        if not request.headers.get("X-Jelastic-Session") or \
+                not request.headers.get("X-Jelastic-Host"):
+            return JSONResponse(
+                {"code": "no_credentials",
+                 "message": "X-Jelastic-Host and X-Jelastic-Session headers are required"},
+                status_code=401)
         try:
             body = await request.json()
         except ValueError:
