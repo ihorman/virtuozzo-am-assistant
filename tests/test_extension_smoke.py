@@ -292,7 +292,14 @@ def test_fab_renders_on_mock_dashboard(browser, static_server):
     assert box["x"] > viewport_w - 500, "dock is not docked right"
     shot(page, "dock-right")
 
-    # Close button removes the dock and remembers the choice.
+    # Close via the panel's own ✕ (in the iframe) must detach the dock too.
+    inner = page.frame_locator("#vap-copilot-dock-root iframe").locator("#btn-close")
+    inner.click()
+    page.wait_for_selector("#vap-copilot-dock-root", state="detached")
+
+    # The dock's floating ✕ works as well.
+    page.locator("#vap-fab").click()
+    page.wait_for_selector("#vap-copilot-dock-root iframe", timeout=5000)
     page.locator("#vap-copilot-dock-root .close").click()
     page.wait_for_selector("#vap-copilot-dock-root", state="detached")
 

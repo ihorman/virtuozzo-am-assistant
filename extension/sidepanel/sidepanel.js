@@ -139,6 +139,32 @@
     }
   });
 
+  $("#btn-close").addEventListener("click", () => {
+    /* Close works in every context: in-page dock, native side panel, tab.
+     * The dock lives in the content script, which only receives messages via
+     * the background relay (runtime.sendMessage skips content scripts). */
+    try {
+      chrome.runtime.sendMessage({ type: "vap-close-panel" });
+    } catch (_err) { /* background restarting */ }
+    try {
+      chrome.windows.getCurrent((win) => {
+        try { chrome.sidePanel.close({ windowId: win.id }); } catch (_err) { /* not a side panel */ }
+      });
+    } catch (_err) { /* ignore */ }
+    try { window.close(); } catch (_err) { /* not script-opened */ }
+  });
+
+  /* If the panel lands in a full tab/window (fallback path), keep it
+   * panel-shaped instead of flooding the whole window. The dock (iframe) and
+   * the native side panel are narrower than the cap, so nothing changes there. */
+  if (window.top === window.self) {
+    try {
+      document.documentElement.style.background = "#0b0e14";
+      document.body.style.maxWidth = "760px";
+      document.body.style.marginInline = "auto";
+    } catch (_err) { /* ignore */ }
+  }
+
   $("#btn-audit").addEventListener("click", showAudit);
 
   $("#suggestions").addEventListener("click", (event) => {

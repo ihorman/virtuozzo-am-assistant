@@ -187,6 +187,7 @@
     </svg>`;
 
   function injectFab() {
+    if (document.getElementById(HOST_ID)) return null;   // another copy won the race
     const host = document.createElement("div");
     host.id = HOST_ID;
     const shadow = host.attachShadow({ mode: "open" });
@@ -365,6 +366,13 @@
         } catch (_err) { /* extension reloading */ }
         openDock();
         sendReply({ ok: true, via: "dock" });
+        return true;
+      }
+      if (message && message.type === "vap-close-dock") {
+        const existing = document.getElementById(DOCK_ID);
+        if (existing) existing.remove();
+        try { chrome.storage.local.set({ vapDockOpen: false }); } catch (_err) { /* ignore */ }
+        sendReply({ ok: true });
         return true;
       }
       return undefined;

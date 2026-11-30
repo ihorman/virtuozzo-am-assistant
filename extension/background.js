@@ -138,6 +138,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 async function handleMessage(message, sender) {
   switch (message.type) {
+    case "vap-close-panel": {
+      /* runtime.sendMessage never reaches content scripts — relay so the
+       * in-page dock can close itself. */
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tab && tab.id != null) {
+          await chrome.tabs.sendMessage(tab.id, { type: "vap-close-dock" });
+        }
+      } catch (_err) {
+        /* no dock on the active tab */
+      }
+      return { ok: true };
+    }
     case "open-sidepanel": {
       const tabId = sender.tab && sender.tab.id;
       const windowId = sender.tab && sender.tab.windowId;
