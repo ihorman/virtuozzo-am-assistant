@@ -34,23 +34,23 @@
   <main id="messages">
     <section id="empty-state">
       <h1 class="hero">What are we doing today?</h1>
-      <p class="hero-sub">Deploy something new, tune what's running, fix what's broken — anything on your platform. I'll ask one question at a time and never change anything without your OK.</p>
+      <p class="hero-sub">Deploy, tune or fix anything on your platform. One question at a time — nothing changes without your OK.</p>
       <div class="suggestions" id="suggestions">
-        <button class="chip suggestion">🚀 Deploy a new application</button>
-        <button class="chip suggestion">⚙️ Change an existing app</button>
-        <button class="chip suggestion">🗄 Add or manage a database</button>
-        <button class="chip suggestion">⚡ Scale resources</button>
-        <button class="chip suggestion">📊 What's running?</button>
-        <button class="chip suggestion">🔧 Fix something broken</button>
-        <button class="chip suggestion">🔒 Domains & SSL</button>
-        <button class="chip suggestion">🛡 Check my security</button>
+        <button class="chip suggestion"><svg class="chip-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.27 6.96L12 12.01l8.73-5.05"/><path d="M12 22.08V12"/></svg>Deploy a new application</button>
+        <button class="chip suggestion"><svg class="chip-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/></svg>Change an existing app</button>
+        <button class="chip suggestion"><svg class="chip-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>Add or manage a database</button>
+        <button class="chip suggestion"><svg class="chip-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>Scale resources</button>
+        <button class="chip suggestion"><svg class="chip-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>What's running?</button>
+        <button class="chip suggestion"><svg class="chip-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>Fix something broken</button>
+        <button class="chip suggestion"><svg class="chip-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>Domains & SSL</button>
+        <button class="chip suggestion"><svg class="chip-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Check my security</button>
       </div>
     </section>
   </main>
 
   <footer class="composer">
     <div class="composer-box">
-      <textarea id="input" rows="1" placeholder="Ask me anything — for example, deploy my app"
+      <textarea id="input" rows="1" placeholder="Ask me anything — deploy, scale, fix…"
                 aria-label="Message"></textarea>
       <button id="send" class="send-btn" title="Send (Enter)" disabled>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="white"
@@ -58,7 +58,7 @@
           <path d="M12 19V5M5 12l7-7 7 7"/></svg>
       </button>
     </div>
-    <div class="composer-hint">Enter to send · Shift+Enter for a new line</div>
+    <div class="composer-hint">Enter to send · Shift+Enter for a new line · ↑ for history</div>
   </footer>
 
   <script src="../lib/api.js"></script>

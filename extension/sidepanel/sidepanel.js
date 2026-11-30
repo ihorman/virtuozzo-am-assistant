@@ -118,16 +118,43 @@
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       sendFromComposer();
+      return;
+    }
+    /* ↑/↓ walks the sent-message history on an empty input */
+    if (event.key === "ArrowUp" && !el.input.value.trim()) {
+      if (history.length) {
+        event.preventDefault();
+        historyPos = historyPos < 0 ? history.length - 1 : Math.max(0, historyPos - 1);
+        el.input.value = history[historyPos];
+        autoGrow();
+        el.send.disabled = state.busy || !el.input.value.trim();
+      }
+    } else if (event.key === "ArrowDown" && historyPos >= 0) {
+      event.preventDefault();
+      historyPos += 1;
+      if (historyPos >= history.length) {
+        historyPos = -1;
+        el.input.value = "";
+      } else {
+        el.input.value = history[historyPos];
+      }
+      autoGrow();
+      el.send.disabled = state.busy || !el.input.value.trim();
     }
   });
 
   el.send.addEventListener("click", sendFromComposer);
+
+  const history = [];      /* sent messages: ↑/↓ recall */
+  let historyPos = -1;
 
   function sendFromComposer() {
     const text = el.input.value.trim();
     if (!text || state.busy) return;
     el.input.value = "";
     autoGrow();
+    if (history[history.length - 1] !== text) history.push(text);
+    historyPos = -1;
     sendMessage(text);
   }
 
@@ -265,7 +292,16 @@
     };
 
     const showText = () => {
-      ensureCard().querySelector(".md").innerHTML = VapApi.renderMarkdown(ctx.text);
+      const md = ensureCard().querySelector(".md");
+      md.innerHTML = VapApi.renderMarkdown(ctx.text);
+      promoteMonoValues(md);
+      if (!finished) {
+        const caret = document.createElement("span");
+        caret.className = "stream-caret";
+        const last = md.lastElementChild;
+        if (last && last.tagName === "P") last.appendChild(caret);
+        else md.appendChild(caret);
+      }
       scrollDown();
     };
 
@@ -284,6 +320,7 @@
     const finish = () => {
       if (finished) return;
       finished = true;
+      turn.querySelectorAll(".stream-caret").forEach((node) => node.remove());
       if (ctx.typing) {
         ctx.typing.remove();
         ctx.typing = null;
@@ -403,6 +440,7 @@
     row.className = "tool-row";
     row.dataset.callId = data.call_id || "";
     row.dataset.toolName = data.name || "tool";
+    row.dataset.startedAt = String(Date.now());
     row.innerHTML =
       `<span class="typing"><span></span><span></span><span></span></span>` +
       `<span>Running</span><span class="tool-name">${VapApi.escapeHtml(data.name || "tool")}</span>`;
@@ -413,11 +451,14 @@
     const row = turn.querySelector(`.tool-row[data-call-id="${CSS.escape(data.call_id || "")}"]`);
     if (!row) return;
     const name = row.dataset.toolName || "";
+    const startedAt = Number(row.dataset.startedAt || 0);
+    const elapsed = startedAt ? ((Date.now() - startedAt) / 1000).toFixed(1) + "s" : "";
     row.classList.add(data.ok ? "ok" : "fail");
     row.innerHTML =
       `<span class="pill ${data.ok ? "ok" : "high"}">${data.ok ? "done" : "failed"}</span>` +
       `<span class="tool-name">${VapApi.escapeHtml(name)}</span>` +
-      (data.summary ? `<span>${VapApi.escapeHtml(data.summary)}</span>` : "");
+      (data.summary ? `<span>${VapApi.escapeHtml(data.summary)}</span>` : "") +
+      (elapsed ? `<span class="tool-time">${elapsed}</span>` : "");
   }
 
   /* ---------------------------------------------------------------- */
@@ -797,6 +838,16 @@
       row.appendChild(value);
       row.appendChild(copy);
       block.replaceWith(row);
+    });
+    /* multi-line code blocks keep their fence but get a Copy button too */
+    body.querySelectorAll(".md-code").forEach((block) => {
+      if (block.querySelector(".md-copy")) return;
+      const code = block.querySelector("code");
+      const copy = document.createElement("button");
+      copy.className = "md-copy";
+      copy.setAttribute("data-copy", (code ? code.textContent : block.textContent) || "");
+      copy.textContent = "Copy";
+      block.appendChild(copy);
     });
   }
 

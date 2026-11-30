@@ -165,30 +165,56 @@ body {
 }
 
 .hero {
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 1.15;
   letter-spacing: -0.02em;
-  background: var(--accent-grad);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: var(--text); /* solid — the accent is reserved for actions */
+  text-shadow: 0 2px 26px rgba(59, 130, 246, 0.35);
 }
 
-.hero-sub { color: var(--muted); font-size: 13.5px; max-width: 32ch; }
+.hero-sub {
+  color: rgba(230, 237, 247, 0.78);
+  font-size: 13px;
+  line-height: 1.65;
+  max-width: 40ch;
+}
+
+body.light .hero-sub,
+.light .hero-sub { color: rgba(22, 35, 58, 0.72); }
+
+#empty-state {
+  position: relative;
+  /* soft stage light behind the hero — decorative, body bg untouched */
+  background: radial-gradient(58% 42% at 26% 8%,
+              rgba(59, 130, 246, 0.16), transparent 72%);
+  background-repeat: no-repeat;
+}
 
 .suggestions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   width: 100%;
 }
 
 .suggestions .chip {
-  justify-content: center;
-  text-align: center;
-  padding: 10px 12px;
+  justify-content: flex-start;
+  text-align: left;
+  min-height: 44px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  font-size: 13px;
 }
+
+.chip-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  opacity: 0.85;
+}
+
+.suggestions .chip:hover .chip-icon { opacity: 1; }
 
 .chip {
   display: inline-flex;
@@ -199,11 +225,13 @@ body {
   padding: 8px 14px;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background: var(--surface);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.015)),
+    var(--surface);
   color: var(--text);
   font: 500 12.5px/1 var(--font-ui);
   cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: 0 2px 6px rgba(11, 18, 32, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   transition: background 150ms ease-out, border-color 150ms ease-out, transform 150ms ease-out;
 }
 
@@ -388,8 +416,29 @@ body {
 }
 
 .tool-row .tool-name { font-family: var(--font-mono); font-size: 11.5px; color: var(--text); }
+.tool-row .tool-time {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  flex: 0 0 auto;
+}
 .tool-row.ok { border-left-color: var(--ok); }
 .tool-row.fail { border-left-color: var(--vz-red); }
+
+/* streaming caret — the assistant is writing */
+.stream-caret {
+  display: inline-block;
+  width: 7px;
+  height: 14px;
+  margin-left: 3px;
+  background: var(--accent);
+  border-radius: 2px;
+  vertical-align: -2px;
+  animation: caret-blink 1s steps(2) infinite;
+}
+
+@keyframes caret-blink { 50% { opacity: 0; } }
 
 .pill {
   display: inline-flex;
@@ -700,15 +749,19 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: filter 150ms ease-out, opacity 150ms ease-out;
+  box-shadow: 0 6px 18px rgba(59, 130, 246, 0.55),
+              inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  transition: filter 150ms ease-out, opacity 150ms ease-out, transform 150ms ease-out;
 }
 
-.send-btn:hover:not([disabled]) { filter: brightness(1.12); }
+.send-btn:hover:not([disabled]) { filter: brightness(1.12); transform: translateY(-1px); }
+.send-btn:active:not([disabled]) { transform: translateY(0); }
 .send-btn[disabled] { opacity: 0.45; cursor: default; }
 
 .composer-hint {
-  margin-top: 6px;
-  font-size: 10.5px;
+  margin-top: 7px;
+  font-size: 11px;
   color: var(--muted);
   text-align: center;
+  letter-spacing: 0.01em;
 }
