@@ -18,6 +18,7 @@ emitted as a ``verify_http`` tool call so the UI shows it like any step.
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
@@ -92,6 +93,10 @@ class AgentTools:
         ok = not is_error
 
         summary = summarize(name, args, payload, ok)
+        if not ok and args.get("env_name"):
+            hint = await self._available_envs(payload)
+            if hint:
+                summary = f"{summary} (available environments: {hint})"
         await self.emitter.emit("tool_result", {
             "call_id": call_id, "ok": ok, "summary": summary})
 
@@ -101,6 +106,32 @@ class AgentTools:
                 summary=summary, ok=ok)
         return ToolOutcome(name=name, call_id=call_id, payload=payload,
                            ok=ok, summary=summary)
+
+    async def _available_envs(self, failed_payload: dict) -> str:
+        """On an env lookup miss, list the environments that DO exist so the
+        model and the error card can correct themselves ("did you mean")."""
+        try:
+            text = json.dumps(failed_payload, default=str).lower()
+        except (TypeError, ValueError):
+            text = str(failed_payload).lower()
+        if not any(w in text for w in ("find environment", "unknown environment",
+                                      "environment [", "not found")):
+            return ""
+        try:
+            payload, is_error = await execute_tool(
+                "envs_list", {}, self.auth, transport=self.transport,
+                timeout=self.timeout, poll_interval=self.poll_interval)
+        except Exception:
+            return ""
+        if is_error:
+            return ""
+        names = []
+        for env in (payload.get("environments") or []):
+            if isinstance(env, dict):
+                name = env.get("envName") or env.get("name") or env.get("domain")
+                if name:
+                    names.append(str(name))
+        return ", ".join(names)[:300]
 
     # -- deploy verification ("curl the env URL") ---------------------------
 

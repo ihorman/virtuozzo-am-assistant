@@ -15,6 +15,7 @@ message owns the stream).
 
 from __future__ import annotations
 
+import json
 from typing import Any, List, Optional
 
 from .config import Settings
@@ -33,9 +34,27 @@ from mcp.tools import TOOLS
 MAX_ROUNDS = 8
 
 
+#: how much of a tool result the LLM sees (results are compact JSON)
+TOOL_RESULT_MAX_CHARS = 4000
+
+
 def _tool_summary(outcome: ToolOutcome) -> str:
-    return f"tool [{outcome.name}] -> {'ok' if outcome.ok else 'FAILED'}: " \
+    """What the LLM sees after a tool call: the summary PLUS the payload.
+
+    A bare "3 environment(s) found" left the model without names to work
+    with — it invented "env1" and every lookup failed (user report)."""
+    head = f"tool [{outcome.name}] -> {'ok' if outcome.ok else 'FAILED'}: " \
            f"{outcome.summary}"
+    payload = outcome.payload
+    if not payload:
+        return head
+    try:
+        raw = json.dumps(payload, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        raw = str(payload)
+    if len(raw) > TOOL_RESULT_MAX_CHARS:
+        raw = raw[:TOOL_RESULT_MAX_CHARS] + "…[truncated]"
+    return f"{head}\nresult: {raw}"
 
 
 async def run_confirmed_tool(ctx: FlowContext, name: str,
