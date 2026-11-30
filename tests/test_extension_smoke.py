@@ -531,6 +531,41 @@ def test_vhc_like_dashboard_detection_and_context(browser, agent_server,
     page.close()
 
 
+def test_dock_aligns_with_dashboard_grid(browser, static_server):
+    """The panel must line up with the dashboard: header height (one
+    horizontal line) and content gutter (vertical lines) match the page's."""
+    web = browser()
+    page = open_dashboard(web, static_server)
+
+    # Storage persists across tests in one browser run — a dock left open by
+    # a previous test covers the FAB; normalize first.
+    if page.locator("#vap-copilot-dock-root").count():
+        page.locator("#vap-copilot-dock-root .close").click()
+        page.wait_for_selector("#vap-copilot-dock-root", state="detached")
+
+    page.locator("#vap-fab").click()
+    page.wait_for_selector("#vap-copilot-dock-root iframe", timeout=5000)
+
+    header_bottom = page.evaluate(
+        "Math.round(document.querySelector('header').getBoundingClientRect().bottom)")
+    page_pad = page.evaluate(
+        "Math.round(parseFloat(getComputedStyle(document.querySelector('main')).paddingLeft))")
+
+    frame = page.frame_locator("#vap-copilot-dock-root iframe")
+    bar = frame.locator(".context-bar")
+
+    def bar_height():
+        return bar.evaluate("el => Math.round(el.getBoundingClientRect().height)")
+
+    wait_until(lambda: bar_height() == header_bottom,
+               message="panel header aligned to the dashboard header")
+
+    gutter = frame.locator("html").evaluate(
+        "el => getComputedStyle(el).getPropertyValue('--gutter').trim()")
+    assert gutter == f"{page_pad}px", f"panel gutter {gutter} != dashboard padding {page_pad}px"
+    page.close()
+
+
 # --------------------------------------------------------------------- #
 # 4d. JSON errors must never end in silence (user: "nothing happened")   #
 # --------------------------------------------------------------------- #

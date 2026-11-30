@@ -268,6 +268,59 @@
   const DOCK_MAX_W = 720;
   const DOCK_DEFAULT_W = 420;
 
+  /* Measure the dashboard's grid so the panel lines up with it: the top bar
+   * height (one horizontal line) and the content gutter (vertical lines). */
+  function measureGrid() {
+    const grid = { topbarH: null, gutter: null };
+    const vw = window.innerWidth;
+
+    let barBottom = 0;
+    for (const el of document.body.querySelectorAll("header, nav, div, section")) {
+      const rect = el.getBoundingClientRect();
+      if (rect.top >= -2 && rect.top <= 6 && rect.height >= 30 &&
+          rect.height <= 140 && rect.width >= vw * 0.85) {
+        const style = getComputedStyle(el);
+        if (style.display !== "none" && style.visibility !== "hidden" &&
+            parseFloat(style.opacity || "1") > 0.5 && rect.bottom > barBottom) {
+          barBottom = rect.bottom;
+        }
+      }
+    }
+    if (barBottom > 0) grid.topbarH = Math.round(barBottom);
+
+    let bestPad = null;
+    let bestArea = 0;
+    for (const el of document.body.querySelectorAll("main, div, section, table")) {
+      const rect = el.getBoundingClientRect();
+      if (rect.top >= barBottom - 4 && rect.height >= 40 && rect.width >= vw * 0.5) {
+        const area = rect.height * rect.width;
+        const style = getComputedStyle(el);
+        if (area > bestArea && style.display !== "none" && style.visibility !== "hidden") {
+          const pad = parseFloat(style.paddingLeft);
+          if (!Number.isNaN(pad) && pad >= 4 && pad <= 64) {
+            bestPad = Math.round(pad);
+            bestArea = area;
+          }
+        }
+      }
+    }
+    if (bestPad !== null) grid.gutter = bestPad;
+    return grid;
+  }
+
+  function pushGrid() {
+    const dock = document.getElementById(DOCK_ID);
+    const frame = dock && dock.shadowRoot &&
+      dock.shadowRoot.querySelector("iframe");
+    if (!frame || !frame.contentWindow) return;
+    const grid = measureGrid();
+    if (grid.topbarH || grid.gutter) {
+      try {
+        frame.contentWindow.postMessage({ type: "vap-align", grid }, "*");
+      } catch (_err) { /* frame not ready */ }
+    }
+  }
+
   async function openDock() {
     if (document.getElementById(DOCK_ID)) return null;
     const host = document.createElement("div");
@@ -310,6 +363,7 @@
     const frame = document.createElement("iframe");
     frame.src = chrome.runtime.getURL("sidepanel/sidepanel.html");
     frame.title = "Virtuozzo Application Management Assistant";
+    frame.addEventListener("load", pushGrid);
 
     const close = document.createElement("button");
     close.className = "close";
@@ -350,6 +404,13 @@
     });
 
     try { chrome.storage.local.set({ vapDockOpen: true }); } catch (_err) { /* ignore */ }
+
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(pushGrid, 200);
+    });
+
     return host;
   }
 

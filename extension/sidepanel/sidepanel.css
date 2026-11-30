@@ -67,6 +67,7 @@ body {
   align-items: center;
   gap: 8px;
   padding: 10px var(--gutter);
+  height: var(--vap-topbar-h, auto); /* dashboard grid: one horizontal line */
   border-bottom: 1px solid var(--border);
   backdrop-filter: blur(16px);
   background: var(--surface);

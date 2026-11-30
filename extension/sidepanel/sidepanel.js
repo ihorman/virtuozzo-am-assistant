@@ -165,6 +165,22 @@
     } catch (_err) { /* ignore */ }
   }
 
+  /* The dock measures the dashboard's grid (top bar height + content gutter)
+   * and posts it here so the panel's lines coincide with the dashboard's. */
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!data || data.type !== "vap-align" || event.source !== window.parent) return;
+    const grid = data.grid || {};
+    try {
+      if (grid.topbarH) {
+        document.documentElement.style.setProperty("--vap-topbar-h", `${grid.topbarH}px`);
+      }
+      if (grid.gutter) {
+        document.documentElement.style.setProperty("--gutter", `${grid.gutter}px`);
+      }
+    } catch (_err) { /* ignore */ }
+  });
+
   $("#btn-audit").addEventListener("click", showAudit);
 
   $("#suggestions").addEventListener("click", (event) => {
