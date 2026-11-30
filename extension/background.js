@@ -12,6 +12,34 @@
 importScripts("lib/api.js");
 
 /* ------------------------------------------------------------------ */
+/* Preconfigured builds                                                */
+/* ------------------------------------------------------------------ */
+
+/* Temporarily replaced by scripts/package_extension.sh --preconfigured
+ * with a real preset ({agentUrl, panelHost, sessionToken}) baked into a
+ * one-off delivery zip. Never contains a token in the repository. */
+const VAP_PRESET = null;
+
+/** Seed missing settings from a baked-in preset. Never overwrites what the
+ *  user already configured. */
+async function seedPreset() {
+  if (!VAP_PRESET) return;
+  try {
+    const local = await chrome.storage.local.get("sessionToken");
+    const sync = await chrome.storage.sync.get(["agentUrl", "panelHost"]);
+    const patch = {};
+    if (VAP_PRESET.agentUrl && !sync.agentUrl) patch.agentUrl = VAP_PRESET.agentUrl;
+    if (VAP_PRESET.panelHost && !sync.panelHost) patch.panelHost = VAP_PRESET.panelHost;
+    if (Object.keys(patch).length) await chrome.storage.sync.set(patch);
+    if (VAP_PRESET.sessionToken && !local.sessionToken) {
+      await chrome.storage.local.set({ sessionToken: VAP_PRESET.sessionToken });
+    }
+  } catch (_err) {
+    /* seeding is best-effort */
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Settings                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -46,6 +74,7 @@ async function captureSessionFromCookies(panelHost) {
 /* ------------------------------------------------------------------ */
 
 chrome.runtime.onInstalled.addListener(async () => {
+  await seedPreset();
   try {
     await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
   } catch (_err) {
@@ -54,6 +83,7 @@ chrome.runtime.onInstalled.addListener(async () => {
 });
 
 chrome.runtime.onStartup.addListener(async () => {
+  await seedPreset();
   try {
     await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
   } catch (_err) {

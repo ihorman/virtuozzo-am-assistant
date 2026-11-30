@@ -142,7 +142,18 @@
   }
 
   function scanPageToken() {
-    /* Jelastic keeps the session in page storage; best-effort scan. */
+    /* VHC 8.x keeps the live session behind App.Auth.getSession(); older
+       Jelastic mirrors it into page storage or a jcsession cookie. Try all,
+       best-effort — a wrong guess just falls through to the next source. */
+    try {
+      const holder = window.App && window.App.Auth;
+      if (holder && typeof holder.getSession === "function") {
+        const session = holder.getSession();
+        if (typeof session === "string" && session.length > 8) return session;
+      }
+    } catch (_err) {
+      /* App not ready yet — fall through */
+    }
     try {
       for (const storage of [window.sessionStorage, window.localStorage]) {
         for (let i = 0; i < storage.length; i++) {
@@ -155,6 +166,12 @@
       }
     } catch (_err) {
       /* cross-origin storage access denied — fine */
+    }
+    try {
+      const match = (document.cookie || "").match(/(?:jcsession|session)=([^;]+)/i);
+      if (match && match[1] && match[1].length > 8) return match[1];
+    } catch (_err) {
+      /* fine */
     }
     return null;
   }
