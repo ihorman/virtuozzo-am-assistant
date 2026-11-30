@@ -17,7 +17,7 @@ set -euo pipefail
 die() { echo "package_preconfigured: error: $*" >&2; exit 1; }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TOKEN="${1:-${VAP_PRESET_TOKEN:-}}"
+TOKEN="${1:-${VAP_SESSION_TOKEN:-${VAP_PRESET_TOKEN:-}}}"
 AGENT_URL="${VAP_PRESET_AGENT_URL:-https://office.bannoe.it/am-assistant}"
 HOST="${VAP_PRESET_HOST:-https://app.vhc.virtuozzo.com}"
 
