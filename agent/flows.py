@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Optional, Tuple
+from typing import Callable, Optional, Sequence, Tuple
 
 from .context import FlowContext, match_option
 from .diagnose import diagnose, repair_plan_is_safe
@@ -54,12 +54,6 @@ _ENGINE_PORTS = {
     "mysql": 3306, "mariadb": 3306, "postgres": 5432,
     "mongodb": 27017, "redis": 6379,
 }
-
-#: marketplace app name -> inline JPS manifest (no invented URLs)
-def _marketplace_manifest(app_name: str) -> str:
-    return json.dumps({"jpsType": "install", "name": app_name,
-                       "version": "1.0"})
-
 
 # --- small normalizers ------------------------------------------------------
 
@@ -266,8 +260,10 @@ async def handle_failure(ctx: FlowContext, outcome: ToolOutcome, *,
         args = dict(step_args or {})
         spec_args = args or {}
         approved = True
-        if tool in ("env_create", "deploy_archive", "deploy_jps", "env_start",
-                    "node_scale", "db_add", "ssl_letsencrypt"):
+        if tool in ("env_create", "deploy_archive", "jps_install",
+                    "jps_update", "env_start",
+                    "node_scale", "db_add", "ssl_letsencrypt",
+                    "marketplace_install", "topology_change", "env_migrate"):
             approved = await ctx.confirm(
                 f"Retry [{tool}] on the same target?",
                 actions=[tool])
@@ -486,18 +482,13 @@ async def deploy_app(ctx: FlowContext) -> None:
     git_url = None
     detection = None
     if source == "marketplace":
-        catalog = await ctx.run_tool("marketplace_list", {"category": 1})
-        names = [str(a.get("name")) for a in
-                 ((catalog.payload or {}).get("apps") or [])]
+        # Doctrine (M2): known apps come FROM the marketplace. Route straight
+        # into the marketplace wizard (variants + the package's own install
+        # questions with defaults) — never rebuild what the marketplace has.
         if p.get("app"):
-            app_desc = str(p["app"])
-        else:
-            app_desc = await ctx.ask(
-                "Which application would you like to install?",
-                names or ["WordPress"])
-            if names:
-                app_desc = match_option(app_desc, names)
-        jps_manifest = _marketplace_manifest(app_desc)
+            ctx.params.setdefault("query", str(p["app"]))
+        await marketplace_deploy(ctx)
+        return
     elif source == "jps":
         jps_manifest = str(p.get("jps") or "") or await ctx.ask(
             "Paste the JPS package (a manifest URL or the manifest itself):",
@@ -701,7 +692,7 @@ async def deploy_app(ctx: FlowContext) -> None:
                                  progress="Deploying your application")
     else:
         step_args = {"env_name": env_name, "jps": jps_manifest}
-        out = await ctx.run_tool("deploy_jps", step_args, confirmed=True,
+        out = await ctx.run_tool("jps_install", step_args, confirmed=True,
                                  progress="Installing your application")
     if not out.ok:
         out, applied = await handle_failure(ctx, out, step_args=step_args)
@@ -2127,13 +2118,950 @@ async def restart(ctx: FlowContext) -> None:
                      "payload": {}}])
 
 
+# --- marketplace-first deploy (M2) -------------------------------------------
+#
+# Doctrine: known apps come FROM the marketplace (variants as chips, then the
+# package's OWN install questions — never rebuild-from-scratch questions).
+# Every question carries a default; the "Use defaults for everything" chip
+# answers this and every remaining question; the recap shows ONLY the diffs
+# from defaults. What the marketplace lacks is deployed by the agent itself
+# (:func:`custom_deploy`) — still question-first with defaults.
+
+#: chip that answers this AND every remaining question with its default
+USE_ALL_DEFAULTS = "Use defaults for everything"
+#: suffix marking the chip that picks a question's default value
+_DEFAULT_SUFFIX = " (default)"
+#: secret settings never show their default value
+_KEEP_SECRET_DEFAULT = "Keep the generated default"
+
+
+def _variant_label(app: dict) -> str:
+    """Flavor of a catalog row: All-in-One / Cluster / Cross-Region."""
+    haystack = " ".join([str(app.get("name") or ""),
+                         str(app.get("app_id") or ""),
+                         " ".join(str(c) for c in
+                                  (app.get("categories") or []))]).lower()
+    if any(token in haystack for token in
+           ("multiregion", "multi-region", "multi region", "cross-region",
+            "cross region")):
+        return "Cross-Region"
+    if "cluster" in haystack:
+        return "Cluster"
+    return "All-in-One"
+
+
+def _setting_default_text(question: dict) -> str:
+    """Human text for a question's default (secret values stay hidden)."""
+    default = question.get("default")
+    if question.get("secret"):
+        return ("hidden - a generated secret" if default is not None
+                else "(none)")
+    if question.get("type") == "checkbox":
+        return "Yes" if default else "No"
+    for item in question.get("values") or []:
+        if str(item.get("value")) == str(default):
+            return str(item.get("caption"))
+    return str(default) if default is not None else "(none)"
+
+
+def _setting_has_default(question: dict) -> bool:
+    return question.get("default") is not None
+
+
+def _setting_chips(question: dict) -> list:
+    """Option chips for ONE install question: the default first (marked),
+    then the other choices, then the global fast path. The fast path exists
+    only when the question actually has a default to fall back on."""
+    chips: list = []
+    default = question.get("default")
+    typ = str(question.get("type") or "string")
+    if question.get("secret"):
+        if _setting_has_default(question):
+            chips.append(_KEEP_SECRET_DEFAULT)
+    elif typ == "checkbox":
+        if default is None:
+            first, second = "Yes", "No"
+        else:
+            first = ("Yes" if default else "No") + _DEFAULT_SUFFIX
+            second = "No" if default else "Yes"
+        chips.extend([first, second])
+    elif question.get("values"):
+        captions = [str(item.get("caption")) for item in question["values"]]
+        if _setting_has_default(question):
+            default_caption = _setting_default_text(question)
+            ordered = [default_caption] + [c for c in captions
+                                           if c != default_caption]
+            chips.extend(c + _DEFAULT_SUFFIX if c == default_caption else c
+                         for c in ordered)
+        else:
+            chips.extend(captions)
+    elif _setting_has_default(question):
+        chips.append(_setting_default_text(question) + _DEFAULT_SUFFIX)
+    if _setting_has_default(question):
+        chips.append(USE_ALL_DEFAULTS)
+    return chips
+
+
+def _strip_default_suffix(text: str) -> str:
+    text = (text or "").strip()
+    return text[:-len(_DEFAULT_SUFFIX)].strip() \
+        if text.endswith(_DEFAULT_SUFFIX) else text
+
+
+def _match_setting_value(question: dict, part: str) -> str:
+    """Map one answer part (a caption or the raw value) to the value the
+    manifest expects."""
+    part = _strip_default_suffix(part)
+    values = question.get("values") or []
+    captions = [str(item.get("caption")) for item in values]
+    if captions:
+        mapped = match_option(part, captions)
+        for item in values:
+            if str(item.get("caption")) == mapped:
+                return item.get("value")
+    allowed = {str(item.get("value")) for item in values}
+    if not values or str(part) in allowed:
+        return str(part)
+    raise ValueError("Please choose one of: " + ", ".join(captions
+                                                          or sorted(allowed)))
+
+
+def _coerce_setting_answer(question: dict, answer: str):
+    """Answer text -> ``(value, is_default)``.
+
+    Raises :class:`ValueError` with a user-facing re-ask hint when the answer
+    cannot be used (bad checkbox text, unknown list value, min/max, regex).
+    """
+    text = (answer or "").strip()
+    if text == _KEEP_SECRET_DEFAULT:
+        return question.get("default"), True
+    stripped = _strip_default_suffix(text)
+    if _setting_has_default(question) and not question.get("secret") \
+            and stripped == _setting_default_text(question):
+        return question.get("default"), True
+    typ = str(question.get("type") or "string")
+    if typ == "checkbox":
+        lowered = stripped.lower()
+        if lowered.startswith("y") or lowered in ("true", "1", "on"):
+            return True, False
+        if lowered.startswith("n") or lowered in ("false", "0", "off"):
+            return False, False
+        raise ValueError("Please answer **Yes** or **No**.")
+    if typ in ("list", "regionlist"):
+        parts = [p.strip() for p in re.split(r"[,;]", stripped) if p.strip()]
+        if not question.get("multiSelect"):
+            parts = parts[:1]
+        if not parts:
+            raise ValueError("Please type a value.")
+        items = [_match_setting_value(question, p) for p in parts]
+        min_n, max_n = question.get("min"), question.get("max")
+        if min_n is not None and len(items) < min_n:
+            raise ValueError(f"Please choose at least {min_n} value(s).")
+        if max_n is not None and len(items) > max_n:
+            raise ValueError(f"Please choose at most {max_n} value(s).")
+        return (items if question.get("multiSelect") else items[0]), False
+    if not stripped:
+        raise ValueError("Please type a value (or pick the default).")
+    pattern = question.get("regex")
+    if pattern and re.search(pattern, stripped) is None:
+        raise ValueError(f"That does not look right - the value must match "
+                         f"`{pattern}`.")
+    return stripped, False
+
+
+async def _ask_setting(ctx: FlowContext, question: dict
+                       ) -> Tuple[Optional[object], bool, bool]:
+    """Ask ONE install setting with its default shown.
+
+    Returns ``(value, is_default, use_all_defaults)``. The bounded re-ask
+    loop never errors out on a bad answer - it explains and asks again
+    (missing/invalid information is a question, never an error).
+    """
+    has_default = _setting_has_default(question)
+    text = (f"**{question['caption']}** "
+            f"(default: {_setting_default_text(question)})")
+    if question.get("tooltip"):
+        text += f" - {str(question['tooltip'])[:160]}"
+    if question.get("multiSelect"):
+        text += " Choose one or more, separated by commas."
+    chips = _setting_chips(question)
+    box: dict = {}
+
+    def validate(ans: str) -> Optional[str]:
+        if ans == USE_ALL_DEFAULTS:
+            return None if has_default else \
+                "Please type a value for this one - it has no default."
+        try:
+            box["value"], box["is_default"] = _coerce_setting_answer(
+                question, ans)
+        except ValueError as exc:
+            return str(exc)
+        return None
+
+    answer = await ctx.ask(text, chips, validate=validate)
+    if has_default and answer == USE_ALL_DEFAULTS:
+        return question.get("default"), True, True
+    return box.get("value"), box.get("is_default", False), False
+
+
+async def _ask_with_default(ctx: FlowContext, question: str, default: str,
+                            options: Sequence[str], *,
+                            validate: Optional[Callable] = None
+                            ) -> Tuple[str, bool, bool]:
+    """ONE question with its default as a marked chip and the global
+    'Use defaults for everything' fast path.
+
+    Returns ``(answer, is_default, use_all_defaults)``.
+    """
+    default = str(default)
+    chips = [opt + _DEFAULT_SUFFIX if opt == default else opt
+             for opt in options]
+    chips.append(USE_ALL_DEFAULTS)
+
+    def guard(ans: str) -> Optional[str]:
+        if ans == USE_ALL_DEFAULTS or ans.endswith(_DEFAULT_SUFFIX):
+            return None
+        return validate(ans) if validate else None
+
+    answer = await ctx.ask(f"{question} (default: {default})", chips,
+                           validate=guard)
+    if answer == USE_ALL_DEFAULTS:
+        return default, True, True
+    return _strip_default_suffix(answer), answer.endswith(_DEFAULT_SUFFIX), \
+        False
+
+
+def _unique_env_name(base: str, existing) -> str:
+    """A valid, free environment name close to ``base``."""
+    name = slugify_env_name(base)
+    counter = 2
+    while name in existing:
+        name = f"{slugify_env_name(base)[:26]}-{counter}"
+        counter += 1
+    return name
+
+
+def _show_setting_value(question: dict, value) -> str:
+    if question.get("secret"):
+        return mask_value(value)
+
+    def caption_of(item) -> str:
+        for entry in question.get("values") or []:
+            if str(entry.get("value")) == str(item):
+                return str(entry.get("caption"))
+        return str(item)
+
+    if isinstance(value, list):
+        return ", ".join(caption_of(v) for v in value)
+    return caption_of(value)
+
+
+async def marketplace_deploy(ctx: FlowContext) -> None:
+    """Marketplace-first deploy wizard (M2).
+
+    search -> variants as option chips (All-in-One / Cluster / Cross-Region)
+    -> the package's OWN install questions ONE BY ONE, each with its default
+    ("Use defaults for everything" answers the rest) -> recap showing ONLY
+    the diffs from defaults -> confirm -> install -> verify -> result card +
+    follow-ups. A query the marketplace does not know falls through to
+    :func:`custom_deploy` - still question-first.
+    """
+    p = ctx.params
+    query = str(p.get("query") or p.get("app") or "").strip()
+    if not query:
+        query = (await ctx.ask(
+            "Which application would you like to install?",
+            ["WordPress", "MySQL/MariaDB/Percona Cluster",
+             "Let's Encrypt Free SSL"])).strip()
+
+    apps: list = []
+    for attempt in range(3):
+        search = await ctx.run_tool("marketplace_search", {"query": query})
+        if not search.ok:
+            await handle_failure(ctx, search, step_args={"query": query})
+            return
+        apps = (search.payload or {}).get("apps") or []
+        if apps:
+            break
+        choice = await ctx.ask(
+            f"I found no marketplace package for **{query}** - what should "
+            f"I do?",
+            ["Deploy it myself from source", "Try another name"])
+        if "deploy it myself" in choice.lower():
+            await ctx.say("The marketplace does not have it, so I will "
+                          "deploy it myself - a few quick questions first.")
+            ctx.params["app_name"] = query
+            await custom_deploy(ctx)
+            return
+        if attempt == 2:
+            break
+        query = (await ctx.ask(
+            "Which application should I look for?",
+            ["WordPress", "MySQL/MariaDB/Percona Cluster"])).strip() or query
+    if not apps:
+        await ctx.say("I still found nothing in the marketplace - give me "
+                      "an exact package name or a source URL and I will "
+                      "pick it up from there.")
+        return
+
+    # variants of one product are separate packages -> one chip per variant
+    app_row = None
+    wanted = str(p.get("app") or "").strip().lower()
+    if wanted:
+        app_row = next((a for a in apps
+                        if str(a.get("name") or "").lower() == wanted), None)
+    if app_row is None and len(apps) == 1:
+        app_row = apps[0]
+        await ctx.say(f"The marketplace has exactly one match: "
+                      f"**{app_row.get('name')}** ({_variant_label(app_row)}).")
+    if app_row is None:
+        options = [f"{a.get('name')} ({_variant_label(a)})" for a in apps]
+        choice = await ctx.ask(
+            "The marketplace has a few variants - which one do you want?",
+            options)
+        app_row = apps[options.index(match_option(choice, options))]
+    app_id = str(app_row.get("app_id") or "")
+    package_name = str(app_row.get("name") or app_id)
+    variant = _variant_label(app_row)
+
+    details = await ctx.run_tool("marketplace_details", {"app": app_id})
+    if not details.ok:
+        await handle_failure(ctx, details, step_args={"app": app_id})
+        return
+    questions = (details.payload or {}).get("questions") or []
+
+    # environment name (with a default) - the package creates the env
+    listed = await ctx.run_tool("envs_list", {})
+    existing = {str(e.get("envName")) for e in
+                ((listed.payload or {}).get("environments") or [])} \
+        if listed.ok else set()
+    default_env = _unique_env_name(package_name.split()[0], existing)
+
+    def _check_env(answer: str) -> Optional[str]:
+        name = _strip_default_suffix(answer)
+        if answer == USE_ALL_DEFAULTS:
+            return None
+        if not ENV_NAME_RE.match(name):
+            return ("Please use lowercase letters, digits and dashes "
+                    "(must start with a letter, max 30 characters).")
+        if name in existing:
+            return f"`{name}` is already taken - pick a different name."
+        return None
+
+    prefill = str(p.get("env_name") or "").strip()
+    if prefill and ENV_NAME_RE.match(prefill) and prefill not in existing:
+        env_name, use_all = prefill, False   # the user already named it
+    else:
+        env_name, env_is_default, use_all = await _ask_with_default(
+            ctx, "What should the new environment be called?", default_env,
+            [default_env], validate=_check_env)
+        if env_name in existing:   # the default can never collide, free text can
+            env_name = _unique_env_name(env_name, existing)
+
+    # install settings: ONE question per manifest field, default shown
+    settings: dict = {}
+    diffs: list = []           # (question, value) - exactly the recap lines
+    for question in questions:
+        if question.get("type") == "envname":
+            settings[question["name"]] = env_name
+            continue
+        must_ask = (question.get("required")
+                    and not _setting_has_default(question))
+        value, is_default = question.get("default"), True
+        if not (use_all and not must_ask):
+            value, is_default, answered_all = await _ask_setting(ctx, question)
+            if answered_all:
+                use_all = True
+            elif not is_default:
+                settings[question["name"]] = value
+                diffs.append((question, value))
+        # conditional follow-ups are walked even under 'use defaults': a
+        # required question with NO default is asked regardless, because the
+        # install validator would refuse it otherwise (that must surface as
+        # one more question, never as an error)
+        for sub in ((question.get("showIf") or {}).get(str(value)) or []):
+            sub_must_ask = (sub.get("required")
+                            and not _setting_has_default(sub))
+            if use_all and not sub_must_ask:
+                continue
+            sub_value, sub_default, sub_all = await _ask_setting(ctx, sub)
+            if sub_all:
+                use_all = True
+                continue
+            if not sub_default:
+                settings[sub["name"]] = sub_value
+                diffs.append((sub, sub_value))
+
+    # recap: ONLY the diffs from defaults
+    recap = (f"Install **{package_name}** ({variant}) into a new "
+             f"environment **{env_name}**.")
+    if diffs:
+        recap += "\nChanges from the package defaults:"
+        for question, value in diffs:
+            recap += (f"\n- {question['caption']}: "
+                      f"**{_show_setting_value(question, value)}** "
+                      f"(default: {_setting_default_text(question)})")
+        recap += "\nEverything else stays at the package defaults."
+    else:
+        recap += "\nAll install settings stay at the package defaults."
+    approved = await ctx.confirm(recap, actions=["marketplace install"])
+    if not approved:
+        await ctx.say("Cancelled - I changed nothing.")
+        return
+
+    step_args = {"app": app_id, "env_name": env_name, "settings": settings}
+    out = await ctx.run_tool("marketplace_install", step_args, confirmed=True,
+                             progress=f"Installing {package_name}")
+    if not out.ok:
+        out, applied = await handle_failure(ctx, out, step_args=step_args,
+                                            retry_tool="marketplace_install")
+        if out is None or not out.ok:
+            return
+
+    # verify: the installation is recorded and the environment comes up
+    installed = await ctx.run_tool("marketplace_installed",
+                                   {"env_name": env_name},
+                                   progress="Verifying the installation")
+    info = await ctx.run_tool("env_info", {"env_name": env_name},
+                              progress="Checking the environment")
+    env = ((info.payload or {}).get("env") or {})
+    domain = str(env.get("domain") or
+                 (((out.payload or {}).get("install") or {})
+                  .get("response") or {}).get("domain") or "")
+    app_url = f"{'https' if env.get('ssl') else 'http'}://{domain}/" \
+        if domain else ""
+
+    body = (f"- Package: {package_name} ({variant})\n"
+            f"- Environment: `{env_name}`\n"
+            + (f"- URL: `{app_url}`\n" if app_url else "")
+            + f"- Settings: "
+            + ("all package defaults" if not diffs
+               else f"{len(diffs)} changed from defaults"))
+    if not installed.ok:
+        body += ("\n\nThe platform has not confirmed the installation yet "
+                 "- ask me to re-check in a moment.")
+    actions = []
+    if app_url:
+        actions.append({"label": "Open app", "url": app_url,
+                        "action": "open_url", "payload": {}})
+    actions.append({"label": "Open dashboard",
+                    "url": f"{ctx.tools.auth.host}/", "action": "open_url",
+                    "payload": {}})
+    await ctx.card("success", "Installation complete", body, actions)
+    await ctx.say("Want more? I can add add-ons, connect your own domain, "
+                  "scale it, or run a security review - just ask. \U0001F680")
+
+
+# --- custom deploy fallback (M2) ---------------------------------------------
+
+async def custom_deploy(ctx: FlowContext) -> None:
+    """Custom-deploy wizard: what the marketplace does not have, the agent
+    deploys itself - still question-first, every question WITH a default and
+    the "Use defaults for everything" fast path.
+
+    Questions: source -> URL -> stack (the detected one first) -> environment
+    name -> size -> database -> SSL -> domain. Recap shows only the diffs
+    from defaults; confirm; then the tiered deploy (deploy_vcs /
+    deploy_archive / deploy_any), verify and a result card with follow-ups.
+    """
+    p = ctx.params
+    use_all = False
+
+    # 1. source (default: Git repository)
+    source_answer = str(p.get("source") or "")
+    source = _classify_source(source_answer) if source_answer else None
+    if source == "marketplace":
+        await marketplace_deploy(ctx)
+        return
+    if source is None:
+        source_answer, _, use_all = await _ask_with_default(
+            ctx, "Where is your application coming from?",
+            "Git repository", ["Git repository", "Archive URL"])
+        source = _classify_source(source_answer) or "git"
+
+    # 2. source URL (no default exists - a missing URL is still a question)
+    raw_url = _extract_source_url(source_answer) or ""
+    raw_url = raw_url or str(p.get("url") or "").strip()
+    if not raw_url:
+        if source == "git":
+            question = "What is the Git repository URL?"
+            valid = ("http://", "https://", "git@")
+        else:
+            question = "What is the URL of your application archive (.tar/.zip)?"
+            valid = ("http://", "https://")
+        raw_url = (await ctx.ask(
+            question, allow_free=True,
+            validate=lambda a: (None if a.strip().startswith(valid)
+                                else "Please give an http(s) URL."))
+                   ).strip()
+    raw_url = normalize_git_url(_extract_source_url(raw_url) or raw_url)
+    app_desc = raw_url
+
+    # 3. stack: the DETECTED stack is the default (project_inspect)
+    detection = None
+    primary = None
+    stack = str(p.get("stack") or "").strip()
+    if not stack:
+        insp = await ctx.run_tool("project_inspect",
+                                  {"source_url": raw_url})
+        if insp.ok:
+            detection = insp.payload
+            detected = (detection or {}).get("detected") or []
+            if detected:
+                first = detected[0]
+                version = (f" {first.get('version')}"
+                           if first.get("version") else "")
+                primary = (f"{language_display(str(first.get('type') or ''))}"
+                           f"{version} (detected from "
+                           f"{first.get('evidence') or 'its manifest'})")
+    manual = ["nodejs:20", "python:3.12", "php:8.3", "java:21"]
+    stack_default = primary or "nodejs:20"
+    stack_is_default = False
+    if not stack:
+        if use_all:            # the fast path answers with the default
+            stack, stack_is_default = stack_default, True
+        else:
+            options = ([primary] if primary else []) + \
+                [m for m in manual if m != primary]
+            stack, stack_is_default, use_all_now = await _ask_with_default(
+                ctx, "Which application stack?", stack_default, options)
+            use_all = use_all or use_all_now
+    else:
+        stack_is_default = stack == stack_default
+
+    # route the stack through the tiered deploy table
+    tier, runtime_image, deploy_port = 1, None, None
+    if primary is not None and stack == primary:
+        kind = str(((detection or {}).get("detected") or [{}])[0].get("type")
+                   or "")
+        deploy_port = (detection or {}).get("suggested_port")
+        runtime_image = (detection or {}).get("suggested_runtime_image")
+        if language_tier(kind) == 1:
+            stack = (detection or {}).get("suggested_stack") or stack
+        elif runtime_image:
+            tier = 2
+            stack = f"docker:{runtime_image}"
+        else:
+            tier, runtime_image, stack = _map_stack_answer(
+                str(((detection or {}).get("detected") or [{}])[0]
+                    .get("type") or "") or stack)
+    else:
+        tier, runtime_image, stack = _map_stack_answer(stack)
+
+    # 4. environment name (default derived from the source URL)
+    listed = await ctx.run_tool("envs_list", {})
+    existing = {str(e.get("envName")) for e in
+                ((listed.payload or {}).get("environments") or [])} \
+        if listed.ok else set()
+    leaf = re.sub(r"(\.tar\.gz|\.tgz|\.tar|\.zip|\.git)$", "",
+                  raw_url.rstrip("/").split("/")[-1] or "", flags=re.I)
+    default_env = _unique_env_name(
+        str(p.get("app_name") or leaf or "app"), existing)
+
+    def _check_env(answer: str) -> Optional[str]:
+        name = _strip_default_suffix(answer)
+        if answer == USE_ALL_DEFAULTS:
+            return None
+        if not ENV_NAME_RE.match(name):
+            return ("Please use lowercase letters, digits and dashes "
+                    "(must start with a letter, max 30 characters).")
+        if name in existing:
+            return f"`{name}` is already taken - pick a different name."
+        return None
+
+    prefill = str(p.get("env_name") or "").strip()
+    if use_all:                # the fast path answers with the default name
+        env_name, env_is_default = default_env, True
+    elif prefill and ENV_NAME_RE.match(prefill) and prefill not in existing:
+        env_name, env_is_default = prefill, False   # the user already named it
+    else:
+        env_name, env_is_default, use_all_now = await _ask_with_default(
+            ctx, "What should the new environment be called?", default_env,
+            [default_env], validate=_check_env)
+        use_all = use_all or use_all_now
+
+    # 5. size / database / SSL / domain - questions with defaults
+    size_default = "8 cloudlets"
+    cloudlets = 8
+    db = None
+    ssl = True
+    custom_domain = ""
+
+    def _take_defaults() -> None:
+        nonlocal cloudlets, db, ssl, custom_domain
+        cloudlets, db, ssl, custom_domain = 8, None, True, ""
+
+    diffs: list = []           # human lines - exactly the recap diffs
+    if use_all:
+        _take_defaults()
+    else:
+        size, size_default_pick, use_all_now = await _ask_with_default(
+            ctx, "How much power should it get?", size_default,
+            ["8 cloudlets", "Dev - 4 cloudlets", "Prod - 12 cloudlets",
+             "High load - 24 cloudlets"])
+        cloudlets = _parse_cloudlets(size, default=8)
+        if not size_default_pick:
+            diffs.append(f"- Resources: **{cloudlets} cloudlets** per node "
+                         f"(default: 8)")
+        use_all = use_all or use_all_now
+
+        if use_all:
+            db, ssl, custom_domain = None, True, ""
+        else:
+            db_answer, db_default, use_all_now = await _ask_with_default(
+                ctx, "Would you like a database with it?", "No database",
+                ["No database", "MySQL 8.0", "MariaDB 10.11",
+                 "PostgreSQL 16", "Redis 7.2"])
+            db = _normalize_db(db_answer)
+            if not db_default and db:
+                diffs.append(f"- Database: **{db}** (default: none)")
+            use_all = use_all or use_all_now
+
+            if use_all:
+                ssl, custom_domain = True, ""
+            else:
+                ssl_answer, ssl_default, use_all_now = await _ask_with_default(
+                    ctx, "Enable a free Let's Encrypt SSL certificate?",
+                    "Yes, enable SSL", ["Yes, enable SSL", "No, skip SSL"])
+                ssl = _parse_ssl(ssl_answer)
+                if not ssl_default:
+                    diffs.append(f"- SSL: **{'on' if ssl else 'off'}** "
+                                 f"(default: on)")
+                use_all = use_all or use_all_now
+
+                if use_all:
+                    custom_domain = ""
+                else:
+                    domain_default = "Use the built-in environment domain"
+                    domain_answer, domain_is_default, _ = \
+                        await _ask_with_default(
+                            ctx, "Which domain should it serve on?",
+                            domain_default, [domain_default])
+                    if not domain_is_default:
+                        custom_domain = _normalize_domain(domain_answer)
+                        while not custom_domain:
+                            custom_domain = _normalize_domain(await ctx.ask(
+                                "Please give a valid domain name (e.g. "
+                                "`app.example.com`):", allow_free=True,
+                                validate=lambda a: (
+                                    None if _normalize_domain(a) else
+                                    "Please give a valid domain name, e.g. "
+                                    "`app.example.com`.")))
+                        diffs.append(f"- Domain: **{custom_domain}** "
+                                     f"(default: built-in domain)")
+
+    # recap: identity lines + ONLY the diffs from defaults
+    recap = (f"Deploy **{app_desc}** into a new environment "
+             f"**{env_name}**.")
+    if diffs:
+        recap += "\nChanges from the defaults:"
+        recap += "\n" + "\n".join(diffs)
+        recap += "\nEverything else stays at the defaults."
+    else:
+        recap += "\nEverything stays at the defaults."
+    approved = await ctx.confirm(
+        recap, actions=["create environment", "deploy application"])
+    if not approved:
+        await ctx.say("Cancelled - I changed nothing.")
+        return
+
+    # create the environment (unless the chosen name already exists)
+    if not await _env_known(ctx, env_name):
+        create_args = {"env_name": env_name, "stack": stack,
+                       "cloudlets": cloudlets}
+        if db:
+            create_args["db"] = db
+        out = await ctx.run_tool("env_create", create_args, confirmed=True,
+                                 progress="Creating the environment")
+        if not out.ok:
+            out, applied = await handle_failure(ctx, out,
+                                                step_args=create_args,
+                                                retry_tool="env_create")
+            if out is None or not out.ok:
+                return
+            env_name = applied.get("env_name", env_name)
+        out = await ctx.run_tool("op_result", {
+            "env_name": env_name, "op": "status", "target": ["running"],
+            "timeout": 60}, progress="Waiting for the environment to start")
+        if not out.ok or out.payload.get("status") != "done":
+            await ctx.say("The environment is still starting up - ask me to "
+                          "continue in a moment.")
+            return
+
+    # deploy through the tiered routes
+    if source == "git" and tier == 1:
+        step_args = {"env_name": env_name, "git_url": raw_url,
+                     "context": "ROOT"}
+        branch = str(p.get("branch") or "").strip() or \
+            (detection or {}).get("default_branch")
+        if branch:
+            step_args["branch"] = branch
+        out = await ctx.run_tool("deploy_vcs", step_args, confirmed=True,
+                                 progress="Deploying your application")
+    elif tier >= 2:
+        step_args = {"env_name": env_name, "source_url": raw_url,
+                     "runtime_image": runtime_image}
+        if deploy_port:
+            step_args["port"] = deploy_port
+        out = await ctx.run_tool("deploy_any", step_args, confirmed=True,
+                                 progress="Building and starting your "
+                                          "application")
+    else:
+        step_args = {"env_name": env_name, "url": raw_url,
+                     "context": "ROOT"}
+        out = await ctx.run_tool("deploy_archive", step_args, confirmed=True,
+                                 progress="Deploying your application")
+    if not out.ok:
+        out, applied = await handle_failure(ctx, out, step_args=step_args)
+        if out is None or not out.ok:
+            return
+
+    # domain + SSL
+    info = await ctx.run_tool("env_info", {"env_name": env_name})
+    env = ((info.payload or {}).get("env") or {})
+    builtin_domain = str(env.get("domain") or "")
+    domain = custom_domain or builtin_domain
+    if custom_domain:
+        step_args = {"env_name": env_name, "ext_domain": custom_domain,
+                     "ssl": ssl}
+        out = await ctx.run_tool("domain_bind", step_args, confirmed=True,
+                                 progress="Connecting your domain")
+        if not out.ok:
+            out, applied = await handle_failure(ctx, out, step_args=step_args,
+                                                retry_tool="domain_bind")
+            if out is None or not out.ok:
+                return
+    elif ssl and builtin_domain:
+        out = await ctx.run_tool("ssl_letsencrypt", {
+            "env_name": env_name, "ext_domain": builtin_domain},
+            confirmed=True, progress="Issuing a free SSL certificate")
+        if not out.ok:
+            await ctx.say("The SSL certificate could not be issued right "
+                          "now - the app itself deployed fine.")
+
+    # verify: node readiness -> curl -> did-it-start healthcheck
+    if tier >= 2:
+        await ctx.run_tool("op_result", {
+            "env_name": env_name, "op": "nodes_ready", "timeout": 60},
+            progress="Waiting for the application node")
+    scheme = "https" if ssl else "http"
+    app_url = f"{scheme}://{domain}/" if domain else ""
+    dns_hint = False
+    if app_url and not custom_domain:
+        verified = await ctx.verify_url(app_url)
+        if not verified.ok:
+            await handle_failure(ctx, verified,
+                                 step_args={"env_name": env_name})
+            return
+    elif app_url:
+        checked = await ctx.verify_url(app_url)
+        dns_hint = not checked.ok   # fresh domains: no DNS yet is normal
+    health = await ctx.run_tool("app_healthcheck",
+                                {"env_name": env_name, "context": "ROOT"},
+                                progress="Checking the application started")
+    if not health.ok or not health.payload.get("ok"):
+        await handle_failure(ctx, health, step_args={"env_name": env_name})
+        return
+
+    body = (f"- Source: `{app_desc}`\n"
+            f"- Environment: `{env_name}`\n"
+            + (f"- URL: `{app_url}`\n" if app_url else "")
+            + f"- Stack: `{stack}`" + (f" + `{db}`" if db else "") + "\n"
+            + f"- Resources: {cloudlets} cloudlets per node\n")
+    if custom_domain:
+        issuer = "Let's Encrypt" if ssl else "no SSL"
+        body += f"- Domain: `{custom_domain}` (custom, {issuer})\n"
+    if dns_hint:
+        body += (f"\n**DNS hint:** `{domain}` does not resolve to the "
+                 f"platform yet. Point its DNS (an A or CNAME record) at the "
+                 f"platform and allow up to a few minutes for propagation - "
+                 f"the binding itself is already active.")
+    actions = []
+    if app_url:
+        actions.append({"label": "Open app", "url": app_url,
+                        "action": "open_url", "payload": {}})
+    actions.append({"label": "Open dashboard",
+                    "url": f"{ctx.tools.auth.host}/", "action": "open_url",
+                    "payload": {}})
+    actions.append({"label": "View logs", "url": "", "action": "open_logs",
+                    "payload": {}})
+    await ctx.card("success", "Deployment complete", body, actions)
+
+    # security review is the last step of every deploy wizard
+    await security_review(ctx, env_name, wait_for_fix=True)
+
+
+# --- flow: topology wizard (B3) ----------------------------------------------
+
+async def topology_set(ctx: FlowContext) -> None:
+    """Guided topology wizard (B3): questions WITH defaults - node group,
+    count, cloudlets - recap of only the diffs, confirm, then
+    ``topology_change`` with full per-group specs (other groups stay
+    untouched) -> verify -> success card."""
+    env_name = await _resolve_env(
+        ctx, "Which environment should I change the topology of?")
+    if not env_name:
+        return
+
+    info = await ctx.run_tool("env_info", {"env_name": env_name},
+                              progress="Reading the current topology")
+    if not info.ok:
+        await handle_failure(ctx, info, step_args={"env_name": env_name})
+        return
+    nodes = (((info.payload or {}).get("env") or {}).get("nodes") or [])
+    groups: dict = {}
+    order: list = []
+    for node in nodes:
+        group = str(node.get("nodeGroup") or node.get("nodeType") or "cp")
+        if group not in groups:
+            order.append(group)
+            groups[group] = {
+                "count": 0,
+                "cloudlets": int(node.get("fixedCloudlets") or 0)
+                + int(node.get("flexibleCloudlets") or 0)}
+        groups[group]["count"] += 1
+    if not order:
+        await ctx.say(f"`{env_name}` has no nodes to change.")
+        return
+
+    use_all = False
+    # 1. node group (default: the first / only group)
+    target = str(ctx.params.get("node_group") or "").strip()
+    if target and target not in groups:
+        await ctx.say(f"`{env_name}` has no node group `{target}` - let's "
+                      f"pick one from the topology.")
+        target = ""
+    if not target:
+        if len(order) == 1:
+            target = order[0]
+        else:
+            target, _, use_all = await _ask_with_default(
+                ctx, "Which node group should change?", order[0], order)
+
+    current_count = groups[target]["count"]
+    current_cloudlets = groups[target]["cloudlets"]
+    count = current_count
+    cloudlets = current_cloudlets
+
+    def _check_count(answer: str) -> Optional[str]:
+        if answer == USE_ALL_DEFAULTS or answer.endswith(_DEFAULT_SUFFIX):
+            return None
+        found = re.search(r"\d+", answer)
+        if not found or not 1 <= int(found.group(0)) <= 16:
+            return "Please type a number of nodes between 1 and 16."
+        return None
+
+    def _check_cloudlets(answer: str) -> Optional[str]:
+        if answer == USE_ALL_DEFAULTS or answer.endswith(_DEFAULT_SUFFIX):
+            return None
+        found = re.search(r"\d+", answer)
+        if not found or not 1 <= int(found.group(0)) <= 64:
+            return "Please type a number of cloudlets between 1 and 64."
+        return None
+
+    # 2. count (default: the current count) / 3. cloudlets (default: current)
+    if not use_all:
+        count_options = [str(current_count)]
+        for candidate in (current_count + 1, current_count - 1):
+            if 1 <= candidate <= 16 and str(candidate) not in count_options:
+                count_options.append(str(candidate))
+        count_answer, count_default, use_all = await _ask_with_default(
+            ctx, f"How many nodes should **{target}** run?",
+            str(current_count), count_options, validate=_check_count)
+        if not count_default:
+            count = _parse_cloudlets(count_answer, default=current_count)
+            count = min(max(count, 1), 16)
+    if not use_all:
+        cloudlet_options = [str(current_cloudlets)]
+        for candidate in (4, 8, 12, 24):
+            if str(candidate) not in cloudlet_options:
+                cloudlet_options.append(str(candidate))
+        cl_answer, cl_default, use_all = await _ask_with_default(
+            ctx, f"How much power (cloudlets) should each **{target}** "
+                 f"node get?", str(current_cloudlets), cloudlet_options,
+            validate=_check_cloudlets)
+        if not cl_default:
+            cloudlets = _parse_cloudlets(cl_answer,
+                                        default=current_cloudlets)
+            cloudlets = min(max(cloudlets, 1), 64)
+
+    diffs: list = []
+    if count != current_count:
+        diffs.append(f"- Node group **{target}**: {current_count} -> "
+                     f"{count} nodes")
+    if cloudlets != current_cloudlets:
+        diffs.append(f"- **{target}**: {current_cloudlets} -> {cloudlets} "
+                     f"cloudlets per node")
+    if not diffs:
+        await ctx.card(
+            "info", "Nothing to change",
+            f"The topology of `{env_name}` already matches: node group "
+            f"**{target}** runs {current_count} node(s) with "
+            f"{current_cloudlets} cloudlets each.", [])
+        return
+
+    recap = f"Change the topology of `{env_name}`:\n" + "\n".join(diffs)
+    approved = await ctx.confirm(recap, actions=["change topology"])
+    if not approved:
+        await ctx.say("Cancelled - I changed nothing.")
+        return
+
+    # full per-group specs: untouched groups keep their exact state
+    specs = []
+    for group in order:
+        spec = {"nodeGroup": group, "count": groups[group]["count"]}
+        if group == target:
+            spec["count"] = count
+            if cloudlets != groups[group]["cloudlets"]:
+                spec["fixedCloudlets"] = 1
+                spec["flexibleCloudlets"] = cloudlets - 1
+        specs.append(spec)
+    step_args = {"env_name": env_name, "nodes": specs}
+    out = await ctx.run_tool("topology_change", step_args, confirmed=True,
+                             progress="Applying the new topology")
+    if not out.ok:
+        out, applied = await handle_failure(ctx, out, step_args=step_args,
+                                            retry_tool="topology_change")
+        if out is None or not out.ok:
+            return
+
+    ready = await ctx.run_tool("op_result", {
+        "env_name": env_name, "op": "nodes_ready", "timeout": 60},
+        progress="Waiting for the nodes to come up")
+    after = await ctx.run_tool("env_info", {"env_name": env_name},
+                               progress="Verifying the topology")
+    lines = []
+    seen: dict = {}
+    for node in (((after.payload or {}).get("env") or {}).get("nodes") or []):
+        group = str(node.get("nodeGroup") or node.get("nodeType") or "cp")
+        entry = seen.setdefault(group, {"count": 0, "cloudlets":
+                                        int(node.get("fixedCloudlets") or 0)
+                                        + int(node.get("flexibleCloudlets")
+                                              or 0)})
+        entry["count"] += 1
+    for group, entry in seen.items():
+        lines.append(f"- **{group}**: {entry['count']} node(s), "
+                     f"{entry['cloudlets']} cloudlets each")
+    body = (f"- Environment: `{env_name}`\n" + "\n".join(lines))
+    if not ready.ok or ready.payload.get("status") != "done":
+        body += ("\n\nSome nodes are still coming up - ask me to re-check "
+                 "in a moment.")
+    await ctx.card("success", "Topology updated", body,
+                   [{"label": "Open dashboard",
+                     "url": f"{ctx.tools.auth.host}/", "action": "open_url",
+                     "payload": {}}])
+
+
 # --- dispatcher -------------------------------------------------------------
 
 FLOWS = {
     "deploy_app": deploy_app,
+    "marketplace_deploy": marketplace_deploy,
+    "custom_deploy": custom_deploy,
     "env_create": create_environment,
     "db_add": db_add,
     "scale": scale,
+    "topology_set": topology_set,
     "troubleshoot": troubleshoot,
     "security_review": None,   # special-cased below (needs env_name)
     # T14 coverage workflows (docs/SCENARIOS.md rows 7-17)
