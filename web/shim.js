@@ -4,6 +4,8 @@
 (function () {
   "use strict";
 
+  window.chrome = window.chrome || {};
+
   const LS = window.localStorage;
 
   function lsGet(key) {
@@ -14,8 +16,11 @@
     LS.setItem("vap." + key, JSON.stringify(value));
   }
 
+  /* The app may live at /, /am-assistant/ or /am-dev/ - API paths follow. */
+  const API_BASE = window.location.pathname.replace(/\/ui\/?$/, "");
+
   const DEFAULTS = {
-    agentUrl: "",                 /* same origin */
+    agentUrl: API_BASE,           /* e.g. "/am-dev" or "" at root */
     panelHost: "https://app.vhc.virtuozzo.com",
   };
 

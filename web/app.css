@@ -63,14 +63,18 @@ body {
 
 .rail {
   position: relative; z-index: 2;
-  display: flex; flex-direction: column; gap: 18px;
-  padding: 22px 18px;
+  display: flex; flex-direction: column; gap: 16px;
+  padding: 0 18px 18px;
   background: linear-gradient(180deg, rgba(13, 17, 26, 0.82), rgba(13, 17, 26, 0.6));
   border-right: 1px solid var(--line);
   backdrop-filter: blur(24px);
 }
 
-.rail-brand { display: flex; align-items: center; gap: 12px; padding: 2px 6px; }
+.rail-brand {
+  display: flex; align-items: center; gap: 12px;
+  height: 58px; margin: 0 -18px; padding: 0 24px;
+  border-bottom: 1px solid var(--line);
+}
 .brand-mark {
   width: 38px; height: 38px; border-radius: 12px; flex: 0 0 auto;
   display: flex; align-items: center; justify-content: center;
@@ -150,8 +154,9 @@ body {
 
 .app .context-bar {
   height: 58px; flex: 0 0 auto;
-  padding: 0 26px;
+  padding: 0 24px;
   background: rgba(13, 17, 26, 0.5);
+  border-bottom: 1px solid var(--line) !important;
 }
 .app .host-label { font-size: 12.5px; letter-spacing: 0.01em; }
 

@@ -103,7 +103,8 @@
   async function refreshEnvs() {
     const box = $("#rail-envs");
     try {
-      const response = await fetch("/api/envs", { headers: await authHeaders() });
+      const base = window.location.pathname.replace(/\/ui\/?$/, "");
+      const response = await fetch(base + "/api/envs", { headers: await authHeaders() });
       if (!response.ok) {
         box.innerHTML = '<div class="rail-empty">Sign in to see environments</div>';
         return;
