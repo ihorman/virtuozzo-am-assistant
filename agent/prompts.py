@@ -14,6 +14,8 @@ import json
 import re
 from typing import Any, Optional, Tuple
 
+from mcp.tools import TOOLS
+
 SYSTEM_PROMPT = """\
 You are the Virtuozzo Application Management Assistant, a friendly expert assistant for the Virtuozzo Application \
 Manager (V/AM) hosting panel. You help users deploy applications, add databases, \
@@ -33,6 +35,9 @@ the moment you recap, confirm or perform changes; safety language is never \
 joked about. Supported actions:
 
 RULES — missing information is NEVER an error:
+- Tool calls ONLY inside a ```vap JSON block. NEVER write tool names as
+  tags like <envs_list> or as plain text - raw tags leak into the UI and
+  nothing actually runs.
 - If a detail is unknown (environment type, name, size, engine...), ASK with
   ask_user and option chips — never let a tool call fail just to discover
   something the user could simply tell you.
@@ -130,6 +135,13 @@ _BLOCK_RE = re.compile(r"```vap(?:-action)?\s*\n(.*?)```", re.DOTALL)
 #: single-line fallback: VAP_ACTION: {...}
 _LINE_RE = re.compile(r"^\s*VAP_ACTION:\s*(\{.*\})\s*$", re.MULTILINE)
 
+#: tool-call tags some models emit instead of the fence, e.g.
+#: "<envs_list></envs_list>" or "<db_add>{\"env_name\": \"web1\"}</db_add>"
+_TOOL_TAG_RE = re.compile(
+    r"<([a-z_][a-z0-9_]*)(?:\s[^>]*)?>(?:\s*(\{.*?\})\s*)?</\1>"
+    r"|<([a-z_][a-z0-9_]*)\s*/>",
+    re.DOTALL)
+
 
 class DirectiveError(ValueError):
     """The model emitted a directive block that does not parse."""
@@ -154,7 +166,7 @@ def parse_directive(text: str) -> Tuple[str, Optional[dict]]:
             raw_block = match.group(1)
             narration = (text[:match.start()] + text[match.end():]).strip()
         else:
-            return text.strip(), None
+            return _directive_from_tag(text)
 
     try:
         directive = json.loads(raw_block or "")
@@ -164,4 +176,37 @@ def parse_directive(text: str) -> Tuple[str, Optional[dict]]:
             directive.get("action"), str):
         raise DirectiveError("directive must be a JSON object with an "
                              "[action] string")
-    return narration, directive
+    return _strip_tool_tags(narration), directive
+
+
+def _directive_from_tag(text: str) -> Tuple[str, Optional[dict]]:
+    """Recognize raw tool-call tags as call_tool directives.
+
+    Models sometimes write "<envs_list></envs_list>" instead of the vap
+    fence (user report: the raw tag was dumped into the chat and nothing
+    ran). Only KNOWN tool names count; anything else stays narration.
+    """
+    match = _TOOL_TAG_RE.search(text)
+    if not match:
+        return text.strip(), None
+    name = match.group(1) or match.group(3) or ""
+    if name not in TOOLS:
+        return text.strip(), None
+    args: dict = {}
+    payload = (match.group(2) or "").strip()
+    if payload:
+        try:
+            parsed = json.loads(payload)
+            if isinstance(parsed, dict):
+                args = parsed
+        except ValueError:
+            args = {}
+    narration = (text[:match.start()] + text[match.end():]).strip()
+    return _strip_tool_tags(narration), {
+        "action": "call_tool", "name": name, "args": args}
+
+
+def _strip_tool_tags(text: str) -> str:
+    """Raw tool tags never reach the user's eyes - whatever the model meant,
+    a rendered '<envs_list></envs_list>' is always wrong."""
+    return _TOOL_TAG_RE.sub("", text).strip()
