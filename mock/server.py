@@ -135,6 +135,20 @@ def create_app(state: Optional[MockJelastic] = None) -> FastAPI:
             return _envelope(*st.install_jps(
                 p.get("session"), p.get("jps"), p.get("envName"),
                 p.get("settings"), p.get("skipNodeEmails")))
+        if method == "marketplace/jps/rest/update":
+            return _envelope(*st.jps_update(
+                p.get("session"), p.get("jps"), p.get("envName")))
+        if method == "marketplace/console/rest/readlog":
+            return _envelope(*st.console_readlog(p.get("session")))
+
+        if method == "environment/control/rest/getregions":
+            return _envelope(*st.getregions(p.get("session")))
+        if method == "environment/control/rest/checkmigrationpossibility":
+            return _envelope(*st.checkmigrationpossibility(
+                p.get("session"), p.get("envName")))
+        if method == "environment/control/rest/migrate":
+            return _envelope(*st.migrate(
+                p.get("session"), p.get("envName"), p.get("region")))
 
         if method == "environment/control/rest/getlogs":
             return _envelope(*st.getlogs(

@@ -88,6 +88,12 @@ _CLASSIFY = {
         "The application package could not be parsed — its manifest is "
         "corrupted (often invisible characters or broken indentation).",
         True),
+    "migration_not_possible": (
+        "migration_not_possible",
+        "The platform reports this environment cannot be migrated to "
+        "another region right now — often another operation is still in "
+        "flight. Try again once the environment is idle.",
+        False),
     "operation_failed": (
         "operation_failed",
         "The platform accepted the request but the operation itself failed.",
@@ -166,6 +172,43 @@ async def gather_evidence(ctx: FlowContext, env_name: Optional[str]) -> List[dic
     return evidence
 
 
+#: tools whose failures surface in the Cloud Scripting console (A9): every
+#: one of them runs JPS actions under the hood.
+JPS_APPLY_TOOLS = frozenset({"jps_install", "jps_update", "deploy_jps",
+                             "marketplace_install"})
+
+
+async def gather_console(ctx: FlowContext, tool: Optional[str]) -> Optional[dict]:
+    """Cloud Scripting console tail after a JPS failure (A9).
+
+    The console carries the exact action error a JPS install/update died
+    on. Best-effort (never raises, never turns one failure into two); the
+    evidence summary carries the actual lines, not a count. Returns None
+    for non-JPS tools so ordinary diagnoses are unchanged.
+    """
+    if tool not in JPS_APPLY_TOOLS:
+        return None
+    try:
+        outcome = await ctx.tools.run("jps_log", {})
+    except Exception:  # evidence must never crash diagnosis
+        return {"label": "console", "ok": False,
+                "summary": "Cloud Scripting console unavailable"}
+    if not getattr(outcome, "ok", False):
+        return {"label": "console", "ok": False,
+                "summary": f"Cloud Scripting console unavailable: "
+                           f"{getattr(outcome, 'summary', '')}"}
+    payload = outcome.payload if isinstance(outcome.payload, dict) else {}
+    lines = [str(line) for line in (payload.get("lines") or [])
+             if str(line).strip()]
+    if not lines:
+        return {"label": "console", "ok": True,
+                "summary": ("Cloud Scripting console is empty - no JPS "
+                            "action errors recorded")}
+    tail = " / ".join(lines[-5:])
+    return {"label": "console", "ok": True,
+            "summary": f"Cloud Scripting console (newest last): {tail[:600]}"}
+
+
 def _sanitize_manifest(jps: str) -> str:
     """Strip the invisible characters that break manifest parsing."""
     cleaned = "".join(ch for ch in jps if ord(ch) < 128 and ch != "\t")
@@ -203,7 +246,8 @@ def _build_repair_plan(error_code: str, tool: Optional[str],
             "steps": [{"tool": "env_create", "args": new_args}],
             "verify": {"tool": "env_info", "args_key": "env_name"},
         }
-    if error_code == "manifest_corrupted" and tool == "deploy_jps":
+    if error_code == "manifest_corrupted" and tool in ("jps_install",
+                                                       "jps_update"):
         jps = str(args.get("jps") or "")
         cleaned = _sanitize_manifest(jps)
         if cleaned and cleaned != jps:
@@ -213,14 +257,14 @@ def _build_repair_plan(error_code: str, tool: Optional[str],
                 "class": "sanitize_manifest",
                 "recap": ("Strip the invisible characters that broke the "
                           "manifest and install the package again"),
-                "steps": [{"tool": "deploy_jps", "args": step_args}],
+                "steps": [{"tool": tool, "args": step_args}],
                 "verify": {"tool": "env_info",
                            "args": {"env_name": args.get("env_name")}},
             }
         return None
     if error_code == "operation_failed" and tool in (
-            "deploy_archive", "deploy_jps", "env_start", "node_scale",
-            "db_add", "ssl_letsencrypt", "env_create"):
+            "deploy_archive", "jps_install", "jps_update", "env_start",
+            "node_scale", "db_add", "ssl_letsencrypt", "env_create"):
         return {
             "class": "retry_step",
             "recap": f"Retry [{tool}] — the failure may be transient",
@@ -268,6 +312,9 @@ async def diagnose(ctx: FlowContext, outcome: ToolOutcome, *,
                                  "name")}]
     else:
         evidence = await gather_evidence(ctx, env_name)
+        console = await gather_console(ctx, outcome.name)
+        if console is not None:
+            evidence.append(console)
 
     repair_plan = None
     if repairable:

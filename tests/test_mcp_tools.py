@@ -31,12 +31,15 @@ from tests.helpers import TRANSITION, run, signin_raw, wait_status_raw
 
 # The frozen v1 tool surface from docs/PLAN.md section 2, extended by T12
 # with the deploy-anything tools (project_inspect, deploy_vcs,
-# app_healthcheck, deploy_any) and by T13 with the coverage tools
-# (docs/SCENARIOS.md rows 7-17).
+# app_healthcheck, deploy_any), by T13 with the coverage tools
+# (docs/SCENARIOS.md rows 7-17), by the marketplace wave (marketplace_*)
+# and by the JPS/regions wave (jps_install - renamed from deploy_jps -,
+# jps_update, jps_log, regions_list, env_migrate).
 PLAN_TOOLS = {
     "envs_list", "env_info", "env_stats", "env_create", "env_start",
     "env_stop", "env_sleep", "env_delete", "node_scale", "topology_change",
-    "deploy_archive", "deploy_jps", "db_add", "logs_read", "env_var_get",
+    "deploy_archive", "jps_install", "jps_update", "jps_log", "regions_list",
+    "env_migrate", "db_add", "logs_read", "env_var_get",
     "env_var_set", "ssl_letsencrypt", "marketplace_list", "templates_list",
     "quota_get", "op_result",
     "project_inspect", "deploy_vcs", "app_healthcheck", "deploy_any",
@@ -62,8 +65,11 @@ MUTATING_MINIMAL = [
                          "nodes": [{"nodeType": "cp", "nodeGroup": "cp"}]}),
     ("deploy_archive", {"env_name": "mcp-test-x",
                         "url": "https://example.com/app.war"}),
-    ("deploy_jps", {"env_name": "mcp-test-x",
-                    "jps": "https://example.com/manifest.jps"}),
+    ("jps_install", {"env_name": "mcp-test-x",
+                     "jps": "https://example.com/manifest.jps"}),
+    ("jps_update", {"env_name": "mcp-test-x",
+                    "jps": "https://example.com/update.jps"}),
+    ("env_migrate", {"env_name": "mcp-test-x", "region": "eu-1"}),
     ("deploy_vcs", {"env_name": "mcp-test-x",
                     "git_url": "https://github.com/acme/demo"}),
     ("deploy_any", {"env_name": "mcp-test-x",
@@ -506,7 +512,7 @@ def test_confirmed_mutations_work(mcp_server, auth, raw, state):
         "confirm": True})
     assert result["isError"] is False
 
-    result = call(mcp_server, auth, "deploy_jps", {
+    result = call(mcp_server, auth, "jps_install", {
         "env_name": "mcp-test-mut",
         "jps": "https://example.com/manifest.jps", "confirm": True})
     assert result["isError"] is False

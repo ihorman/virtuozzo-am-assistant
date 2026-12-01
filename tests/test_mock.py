@@ -463,6 +463,86 @@ def test_jps_install_bad_settings_is_invalid(raw, state):
                             "settings": "{not json"}).json()
     assert body["result"] == INVALID_PARAMETER
 
+
+def test_jps_update_inline_manifest(raw, state):
+    session = signin_raw(raw, state)
+    create_env_raw(raw, session, "updjps")
+    wait_status_raw(raw, session, "updjps", "running")
+    body = raw.post(API + "marketplace/jps/rest/update",
+                    params={"session": session, "envName": "updjps",
+                            "jps": "type: update\nname: hello\n"}).json()
+    assert body["result"] == OK
+    assert "successText" in body
+    env = wait_status_raw(raw, session, "updjps", "running")
+    assert len(env["installations"]) == 1
+    assert env["installations"][0]["action"] == "update"
+
+
+def test_jps_update_corrupted_manifest_is_11001(raw, state):
+    session = signin_raw(raw, state)
+    create_env_raw(raw, session, "badupd")
+    wait_status_raw(raw, session, "badupd", "running")
+    body = raw.post(API + "marketplace/jps/rest/update",
+                    params={"session": session, "envName": "badupd",
+                            "jps": "type: update\n\tname: tabbed\n"}).json()
+    assert body["result"] == MANIFEST_CORRUPTED
+
+
+def test_console_readlog_shape_and_errors(raw, state):
+    session = signin_raw(raw, state)
+    create_env_raw(raw, session, "cslog")
+    wait_status_raw(raw, session, "cslog", "running")
+    # a failed JPS install reports its exact error in the CS console (A9)
+    raw.post(API + "marketplace/jps/rest/install",
+             params={"session": session, "envName": "cslog",
+                     "jps": "type: install\n\tname: tabbed\n"})
+    body = raw.get(API + "marketplace/console/rest/readlog",
+                   params={"session": session}).json()
+    assert body["result"] == OK
+    assert body["linescount"] >= 1
+    assert "[error] [install] JPS manifest corrupted / not parsed" \
+        in body["body"]
+
+
+def test_getregions_array_shape(raw, state):
+    session = signin_raw(raw, state)
+    body = raw.get(API + "environment/control/rest/getregions",
+                   params={"session": session}).json()
+    assert body["result"] == OK
+    names = [r["name"] for r in body["array"]]
+    assert names == ["default", "eu-1", "us-1"]
+
+
+def test_checkmigrationpossibility_and_migrate(raw, state):
+    session = signin_raw(raw, state)
+    create_env_raw(raw, session, "migraw")
+    wait_status_raw(raw, session, "migraw", "running")
+
+    body = raw.get(API + "environment/control/rest/checkmigrationpossibility",
+                   params={"session": session, "envName": "migraw"}).json()
+    assert body["result"] == OK
+    assert body["possible"] is True
+
+    body = raw.post(API + "environment/control/rest/migrate",
+                    params={"session": session, "envName": "migraw",
+                            "region": "eu-1"}).json()
+    assert body["result"] == OK
+    env = wait_status_raw(raw, session, "migraw", "running")
+    assert env["region"] == "eu-1"
+
+    body = raw.post(API + "environment/control/rest/migrate",
+                    params={"session": session, "envName": "migraw",
+                            "region": "nowhere-9"}).json()
+    assert body["result"] == INVALID_PARAMETER
+
+    # an operation in flight blocks migration (possible: false, no raise)
+    state.envs["migraw"].pending = (state._now() + 99, "running")
+    body = raw.get(API + "environment/control/rest/checkmigrationpossibility",
+                   params={"session": session, "envName": "migraw"}).json()
+    assert body["result"] == OK
+    assert body["possible"] is False
+    assert "in progress" in body["reason"]
+
 # --- stats & logs (live shapes) ---------------------------------------------
 
 def test_getsumstat_live_shape(raw, state):

@@ -207,3 +207,38 @@ def ram_label(cloudlets) -> str:
         text = f"{gb:.2f}".rstrip("0").rstrip(".")
         return f"{text} GB RAM"
     return f"{mb} MB RAM"
+
+
+def cost_label(cloudlets, rate_month) -> str:
+    """'≈ $28/mo' estimate for a cloudlet count at $rate per cloudlet-month.
+
+    The dashboard wizard multiplies tier prices by cloudlets; its tariff grid
+    is server-side config, so the honest rate here is the account's own
+    effective price per cloudlet derived from billing rows.
+    """
+    try:
+        if rate_month is None:
+            return ""
+        monthly = float(rate_month) * int(cloudlets)
+    except (TypeError, ValueError):
+        return ""
+    if monthly <= 0:
+        return ""
+    if monthly < 10:
+        return f"\u2248 ${monthly:.2f}/mo"
+    return f"\u2248 ${monthly:.0f}/mo"
+
+
+def rate_from_usage_rows(rows) -> "float | None":
+    """Effective $ per cloudlet-month from the account's billing rows."""
+    cl = cost = 0.0
+    for row in rows or []:
+        try:
+            c = float(row.get("cloudlets") or 0)
+            s = float(row.get("cost") or 0)
+        except (TypeError, ValueError):
+            continue
+        if c > 0 and s > 0:
+            cl += c
+            cost += s
+    return cost / cl if cl > 0 else None

@@ -111,6 +111,11 @@ class MethodNotAvailableError(JelasticError):
     """The platform has no such API script (live 1702, e.g. the
     InstallationService lister on VHC 8.15.1)."""
 
+class MigrationNotPossibleError(JelasticError):
+    """checkmigrationpossibility refuses the move (in-flight operation,
+    unsupported topology, no target capacity). Not an input error: the
+    request is well-formed, the platform just will not migrate right now."""
+
 
 class AccessDeniedError(JelasticError):
     """The session has no rights for this operation (live 705)."""
@@ -807,16 +812,96 @@ class JelasticClient:
             "environment/deployment/rest/update",
             json_body={"envName": env_name, "context": context})
 
-    async def install_jps(self, env_name: str, jps: str, *,
+    async def jps_install(self, env_name: str, jps: str, *,
                           settings: Optional[Any] = None,
                           skip_node_emails: bool = True) -> dict:
-        """Install a JPS manifest (URL or inline YAML) into an environment."""
+        """Install a JPS manifest (URL or inline YAML) into an environment.
+
+        Wire (docs §4.12): POST ``marketplace/jps/rest/install`` with
+        form-encoded fields (``--data-urlencode``): ``jps`` is the manifest
+        URL OR the raw YAML/JSON text, ``settings`` travels as a JSON string.
+        """
         if settings is not None and not isinstance(settings, str):
             settings = json.dumps(settings)
         return await self._request(
             "marketplace/jps/rest/install",
-            params={"envName": env_name, "jps": jps, "settings": settings,
-                    "skipNodeEmails": self._bool(skip_node_emails)})
+            json_body={"envName": env_name, "jps": jps, "settings": settings,
+                       "skipNodeEmails": self._bool(skip_node_emails)})
+
+    async def install_jps(self, env_name: str, jps: str, *,
+                          settings: Optional[Any] = None,
+                          skip_node_emails: bool = True) -> dict:
+        """Alias of :meth:`jps_install` (older name kept for the flows)."""
+        return await self.jps_install(env_name, jps, settings=settings,
+                                      skip_node_emails=skip_node_emails)
+
+    async def jps_update(self, env_name: str, jps: str) -> dict:
+        """Apply a ``type:update`` JPS manifest to an existing environment
+        (POST ``marketplace/jps/rest/update``, same form shape as install)."""
+        return await self._request(
+            "marketplace/jps/rest/update",
+            json_body={"envName": env_name, "jps": jps})
+
+    async def jps_log(self) -> dict:
+        """Cloud Scripting console (``marketplace/console/rest/readlog``) —
+        where JPS action errors surface (A9).
+
+        The live response shape is not pinned down (``body`` text on some
+        stands, ``lines``/``array`` lists on others), so all are accepted and
+        normalized to ``{"lines": [...], "count": n}``.
+        """
+        body = await self._request("marketplace/console/rest/readlog")
+        lines = body.get("lines") or body.get("array") or []
+        text = body.get("body") or body.get("log") or body.get("text") or ""
+        if not lines and isinstance(text, str):
+            lines = text.splitlines()
+        return {"lines": [str(line) for line in lines if str(line).strip()],
+                "count": sum(1 for line in lines if str(line).strip())}
+
+    # -- regions & migration ------------------------------------------------
+
+    async def regions_list(self) -> list:
+        """Platform regions (``getregions``) as ``{name, display_name}``.
+        Accepts ``array`` (classic) / ``regions`` / ``objects`` envelopes."""
+        body = await self._request("environment/control/rest/getregions")
+        rows = (body.get("array") or body.get("regions")
+                or body.get("objects") or [])
+        out = []
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name") or item.get("region") or item.get("id")
+            if name is None:
+                continue
+            title = item.get("displayName") or item.get("title") or name
+            if isinstance(title, dict):
+                title = (title.get("en") or next(iter(title.values()), ""))
+            out.append({"name": str(name), "display_name": str(title)})
+        return out
+
+    async def check_migration(self, env_name: str) -> dict:
+        """Pre-flight for a region move (``checkmigrationpossibility``).
+
+        Returns ``{env_name, possible, reason}``. Platforms answer either a
+        result 0 with a boolean flag or plain result 0 = possible; a non-zero
+        result raises (mapped per :data:`RESULT_CODE_MAP`).
+        """
+        body = await self._request(
+            "environment/control/rest/checkmigrationpossibility",
+            params={"envName": env_name})
+        possible = True
+        for key in ("possible", "isPossible", "isMigrationAllowed", "allowed"):
+            if isinstance(body.get(key), bool):
+                possible = body[key]
+                break
+        reason = str(body.get("reason") or body.get("message") or "")
+        return {"env_name": env_name, "possible": possible, "reason": reason}
+
+    async def migrate_env(self, env_name: str, region: str) -> dict:
+        """Move an environment to another region (POST ``migrate``)."""
+        return await self._request(
+            "environment/control/rest/migrate",
+            json_body={"envName": env_name, "region": region})
 
     async def set_env_variables(self, env_name: str, variables: dict, *,
                                 node_group: str = "cp") -> dict:

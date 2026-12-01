@@ -188,13 +188,13 @@ body {
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 50;
   display: flex; align-items: center; justify-content: center;
-  background: rgba(5, 8, 14, 0.62);
-  backdrop-filter: blur(10px);
+  background: rgba(5, 8, 14, 0.38);
+  backdrop-filter: blur(4px);
   animation: fade-in 180ms ease-out;
 }
 .modal {
-  width: min(420px, calc(100vw - 48px));
-  padding: 26px; border-radius: 20px;
+  width: min(380px, calc(100vw - 48px));
+  padding: 22px; border-radius: 18px;
   background: linear-gradient(180deg, rgba(24, 31, 45, 0.96), rgba(16, 21, 31, 0.96));
   border: 1px solid rgba(125, 180, 255, 0.22);
   box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
@@ -220,10 +220,26 @@ body {
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes rise { from { opacity: 0; transform: translateY(10px) scale(0.98); } }
 
-/* ---------- responsive ---------- */
+/* ---------- responsive / widget window mode ---------- */
 
 @media (max-width: 1100px) {
   body { grid-template-columns: 1fr; }
   .rail { display: none; }
   .app { border: none; }
 }
+
+/* Compact popup window (?widget=1): a floating widget, not a full page. */
+body.widget {
+  grid-template-columns: 1fr;
+}
+body.widget .rail { display: none; }
+body.widget .app {
+  width: 100%;
+  border: none;
+  background: rgba(12, 16, 25, 0.72);
+}
+body.widget .app #messages { padding: 20px 18px; }
+body.widget .app .composer { padding: 12px 18px 14px; }
+body.widget .app .hero { font-size: 27px; }
+body.widget .app .suggestions { grid-template-columns: 1fr; }
+body.widget .blob-a, body.widget .blob-b, body.widget .blob-c { opacity: 0.4; }

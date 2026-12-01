@@ -20,3 +20,20 @@ def test_choice_labels_with_ram_still_parse():
     assert _parse_cloudlets("Prod - 12 cloudlets (1.5 GB RAM)") == 12
     assert _parse_cloudlets(
         "Scale to 24 cloudlets (High load \u00b7 3 GB RAM)") == 24
+
+
+def test_cost_label_formats():
+    from agent.tools_util import cost_label
+    assert cost_label(8, 3.5) == "\u2248 $28/mo"
+    assert cost_label(4, 0.02) == "\u2248 $0.08/mo"
+    assert cost_label(8, None) == ""
+    assert cost_label(8, 0) == ""
+
+
+def test_rate_from_usage_rows():
+    from agent.tools_util import rate_from_usage_rows
+    rows = [{"cloudlets": 10, "cost": 5}, {"cloudlets": 30, "cost": 10}]
+    assert abs(rate_from_usage_rows(rows) - 15 / 40) < 1e-9
+    assert rate_from_usage_rows([]) is None
+    assert rate_from_usage_rows([{"cloudlets": 0, "cost": 0}]) is None
+    assert rate_from_usage_rows(None) is None

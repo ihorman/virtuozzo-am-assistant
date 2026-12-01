@@ -547,7 +547,7 @@ def test_error_diagnose_autofix_manifest(app, state):
     # a manifest with a mid-string tab character is faithfully rejected by
     # the platform (a trailing one would be masked by argument normalization)
     llm = FakeLLM(
-        llm_tool("deploy_jps", {
+        llm_tool("jps_install", {
             "env_name": "shop",
             "jps": '{"jpsType": "install",\t"name": "shop"}'},
             "Installing the package."),
@@ -575,8 +575,8 @@ def test_error_diagnose_autofix_manifest(app, state):
     names = [p["name"] for name, p in events if name == "tool_call"]
     assert "logs_read" in names
 
-    # the repair re-ran deploy_jps with the manifest sanitized, then verified
-    deploy_calls = tool_calls(events, "deploy_jps")
+    # the repair re-ran jps_install with the manifest sanitized, then verified
+    deploy_calls = tool_calls(events, "jps_install")
     assert len(deploy_calls) == 2
     assert "\t" in deploy_calls[0]["args"]["jps"]
     assert "\t" not in deploy_calls[1]["args"]["jps"]
@@ -597,7 +597,7 @@ def test_repair_guardrails_refuse_unsafe_plans():
         "steps": [{"tool": "env_var_set",
                    "args": {"env_name": "x", "vars": {"A": "B"}}}]})
     assert not repair_plan_is_safe({
-        "steps": [{"tool": "deploy_jps",
+        "steps": [{"tool": "jps_install",
                    "args": {"env_name": "x", "password": "hunter2"}}]})
     assert not repair_plan_is_safe({
         "steps": [{"tool": "ssl_letsencrypt",

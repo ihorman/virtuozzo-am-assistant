@@ -274,6 +274,16 @@ TEMPLATES = [
 ]
 
 
+#: Platform regions (``getregions``). The dict displayName exercises the
+#: client's localized-displayName normalization (``{"en": ...}`` forms exist
+#: on live stands).
+REGIONS: list = [
+    {"name": "default", "displayName": "Default"},
+    {"name": "eu-1", "displayName": "Europe"},
+    {"name": "us-1", "displayName": {"en": "USA"}},
+]
+
+
 @dataclass
 class MockConfig:
     """Knobs for the mock platform (tests shrink the timings)."""
@@ -407,6 +417,9 @@ class MockJelastic:
         self.envs: dict[str, Env] = {}
         self._next_node_id = 1001
         self._next_entity_id = 4001  # endpoint/rule/trigger/task ids
+        #: Cloud Scripting console (marketplace/console/rest/readlog): where
+        #: JPS install/update actions report their exact errors (A9).
+        self.console: list = []
         #: REST method names seen by the server (for routing assertions).
         self.calls: list = []
 
@@ -910,12 +923,18 @@ class MockJelastic:
         return OK, {"envName": env.name, "context": context,
                     "changes": 0, "domain": env.domain}
 
+    def _console_line(self, line: str) -> None:
+        """Record one Cloud Scripting console line (JPS action log)."""
+        self.console.append(line)
+
     def install_jps(self, session, jps, env_name=None, settings=None,
                     skip_node_emails=None):
         code = self._auth(session)
         if code != OK:
             return code, {"error": "session expired or invalid"}
         if not jps or not str(jps).strip():
+            self._console_line(
+                "[error] [install] invalid parameter [jps] for method [Install]")
             return INVALID_PARAMETER, {
                 "error": "invalid parameter [jps] for method [Install]"
             }
@@ -923,6 +942,8 @@ class MockJelastic:
         # Faithful pitfall: non-ASCII or tab indentation breaks manifest parsing.
         if not jps.startswith(("http://", "https://")):
             if any(ord(c) > 127 for c in jps) or "\t" in jps:
+                self._console_line(
+                    "[error] [install] JPS manifest corrupted / not parsed")
                 return MANIFEST_CORRUPTED, {
                     "error": "JPS manifest corrupted / not parsed"
                 }
@@ -932,13 +953,20 @@ class MockJelastic:
             try:
                 json.loads(settings) if isinstance(settings, str) else settings
             except ValueError:
+                self._console_line(
+                    "[error] [install] invalid parameter [settings] for "
+                    "method [Install]")
                 return INVALID_PARAMETER, {
                     "error": "invalid parameter [settings] for method [Install]"
                 }
         code, env = self._get_env(env_name)
         if env is None:
+            self._console_line(f"[error] [install] environment [{env_name}] "
+                               f"not found")
             return code, {"error": f"environment [{env_name}] not found"}
         if env.status == "deleting" or env.removed:
+            self._console_line(f"[error] [install] environment [{env_name}] "
+                               f"is being deleted")
             return DELETE_IN_PROGRESS, {
                 "error": f"environment [{env_name}] is being deleted"
             }
@@ -950,10 +978,102 @@ class MockJelastic:
         }
         env.installations.append(record)
         self._log(env, f"JPS install #{record['id']} completed")
+        self._console_line(f"[info] [install] JPS install #{record['id']} "
+                           f"completed")
         return OK, {
             "successText": "Application installed successfully",
             "response": {"domain": env.domain, "responses": []},
         }
+
+    def jps_update(self, session, jps, env_name=None):
+        """``type:update`` manifest applied to an existing environment."""
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        if not jps or not str(jps).strip():
+            self._console_line(
+                "[error] [update] invalid parameter [jps] for method [Update]")
+            return INVALID_PARAMETER, {
+                "error": "invalid parameter [jps] for method [Update]"
+            }
+        jps = str(jps)
+        if not jps.startswith(("http://", "https://")):
+            if any(ord(c) > 127 for c in jps) or "\t" in jps:
+                self._console_line(
+                    "[error] [update] JPS manifest corrupted / not parsed")
+                return MANIFEST_CORRUPTED, {
+                    "error": "JPS manifest corrupted / not parsed"
+                }
+        code, env = self._get_env(env_name)
+        if env is None:
+            self._console_line(f"[error] [update] environment [{env_name}] "
+                               f"not found")
+            return code, {"error": f"environment [{env_name}] not found"}
+        if env.status == "deleting" or env.removed:
+            self._console_line(f"[error] [update] environment [{env_name}] "
+                               f"is being deleted")
+            return DELETE_IN_PROGRESS, {
+                "error": f"environment [{env_name}] is being deleted"
+            }
+        record = {
+            "id": len(env.installations) + 1,
+            "jps": jps if jps.startswith(("http://", "https://")) else "<inline>",
+            "action": "update",
+        }
+        env.installations.append(record)
+        self._log(env, f"JPS update #{record['id']} completed")
+        self._console_line(f"[info] [update] JPS update #{record['id']} "
+                           f"completed")
+        return OK, {"successText": "Application updated successfully"}
+
+    def console_readlog(self, session):
+        """Cloud Scripting console (live-ish shape: {linescount, body})."""
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        lines = self.console[-200:]
+        return OK, {"linescount": len(lines), "body": "\n".join(lines)}
+
+    def getregions(self, session):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        return OK, {"array": [dict(r) for r in REGIONS]}
+
+    def checkmigrationpossibility(self, session, env_name=None):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        if env.pending is not None:
+            return OK, {
+                "possible": False,
+                "reason": "another operation is in progress for this "
+                          "environment",
+            }
+        return OK, {"possible": True}
+
+    def migrate(self, session, env_name=None, region=None):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        known = [r["name"] for r in REGIONS]
+        if region not in known:
+            return INVALID_PARAMETER, {
+                "error": f"invalid parameter [region] for method [Migrate]"
+            }
+        if env.status == "deleting" or env.removed:
+            return DELETE_IN_PROGRESS, {
+                "error": f"environment [{env_name}] is being deleted"
+            }
+        env.region = str(region)
+        self._log(env, f"migrated to region [{region}]")
+        return OK, {"response": {"envName": env.name, "region": env.region}}
 
     # -- logs (live shapes: getlogs listing, readlog content, getlogslist) ---
 

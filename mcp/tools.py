@@ -19,6 +19,7 @@ returns ``status: "in_progress"`` with the last observed state.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -39,6 +40,7 @@ from .jelastic_client import (
     ManifestError,
     MarketplaceAppNotFoundError,
     MethodNotAvailableError,
+    MigrationNotPossibleError,
     NodeNotFoundError,
     NotInstalledError,
     OperationFailedError,
@@ -253,6 +255,10 @@ MP_INSTALL_ID = {"type": "string", "maxLength": 254,
 DOMAIN = {"type": "string", "maxLength": 253,
           "pattern": r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
                      r"(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"}
+REGION = {"type": "string", "maxLength": 64,
+          "pattern": r"^[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,63}$",
+          "description": "Target region name exactly as returned by "
+                         "regions_list (passed through unchanged)."}
 ARCHIVE = {"type": "string", "pattern": r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
            "maxLength": 128}
 STATUS = {"type": "string", "pattern": r"^[a-z_]{1,32}$", "maxLength": 32}
@@ -512,17 +518,137 @@ async def _h_deploy_archive(client: JelasticClient, args: dict) -> dict:
         url=url, archive=archive, node_group=_opt_str(args, "node_group"))
 
 
-async def _h_deploy_jps(client: JelasticClient, args: dict) -> dict:
+def _check_jps_settings(settings: Any) -> Optional[dict]:
+    """Validate the ``settings`` JSON for a JPS install/update.
+
+    Accepts an object or a JSON string of one; the result is always a plain
+    ``{name: value}`` dict with scalar or list-of-scalar values (same caps as
+    marketplace install settings). Anything else is a named refusal BEFORE
+    any platform call.
+    """
+    if settings is None:
+        return None
+    if isinstance(settings, str):
+        try:
+            settings = json.loads(settings)
+        except ValueError:
+            raise ToolInputError(
+                "argument [settings] must be valid JSON (an object of "
+                "{name: value} pairs)")
+    if not isinstance(settings, dict):
+        raise ToolInputError(
+            "argument [settings] must be an object of {name: value} pairs")
+    if len(settings) > 40:
+        raise ToolInputError("argument [settings] must have at most 40 keys")
+    for key, value in settings.items():
+        if not isinstance(key, str) or not key or len(key) > 128:
+            raise ToolInputError("argument [settings] has an invalid key")
+        items = value if isinstance(value, list) else [value]
+        if isinstance(value, list) and len(value) > 25:
+            raise ToolInputError(
+                f"setting [{key}] accepts at most 25 list values")
+        for item in items:
+            if isinstance(item, bool) or isinstance(item, (str, int, float)):
+                if isinstance(item, str) and len(item) > 4096:
+                    raise ToolInputError(
+                        f"setting [{key}] value is too long (max 4096)")
+                continue
+            raise ToolInputError(
+                f"setting [{key}] must be a scalar or a list of scalars")
+    return settings
+
+
+def _jps_target(args: dict) -> Tuple[str, str, Optional[dict]]:
+    """(env_name, jps manifest, validated settings) for JPS install/update."""
+    env_name = _req_str(args, "env_name")
     jps = _req_str(args, "jps")
     if security.looks_like_url(jps):
         security.validate_url(jps)  # SSRF guard on manifest URLs
-    result = await client.install_jps(
-        _req_str(args, "env_name"), jps,
-        settings=args.get("settings"), skip_node_emails=True)
+    return env_name, jps, _check_jps_settings(args.get("settings"))
+
+
+async def _h_jps_install(client: JelasticClient, args: dict) -> dict:
+    """Install a JPS manifest (URL or inline YAML) into an environment."""
+    env_name, jps, settings = _jps_target(args)
+    result = await client.jps_install(env_name, jps, settings=settings,
+                                      skip_node_emails=True)
     for field in ("successText", "message", "text"):
         if isinstance(result.get(field), str):
             result[field] = _frame_platform_text(result[field])
+    shown = jps if security.looks_like_url(jps) else "<inline manifest>"
+    result["detail"] = (f"JPS package [{shown}] install started in "
+                        f"[{env_name}] (asynchronous); on failure read the "
+                        f"Cloud Scripting console with jps_log")
     return result
+
+
+async def _h_jps_update(client: JelasticClient, args: dict) -> dict:
+    """Apply a type:update JPS manifest to an existing environment."""
+    env_name, jps, _ignored = _jps_target(args)
+    result = await client.jps_update(env_name, jps)
+    for field in ("successText", "message", "text"):
+        if isinstance(result.get(field), str):
+            result[field] = _frame_platform_text(result[field])
+    shown = jps if security.looks_like_url(jps) else "<inline manifest>"
+    result["detail"] = (f"JPS update [{shown}] applied to [{env_name}] "
+                        f"(asynchronous); on failure read the Cloud Scripting "
+                        f"console with jps_log")
+    return result
+
+
+async def _h_jps_log(client: JelasticClient, args: dict) -> dict:
+    """Cloud Scripting console: where JPS install/update errors surface."""
+    result = await client.jps_log()
+    lines = [_frame_platform_text(line) for line in result["lines"]]
+    shown = lines[-100:]
+    return {"lines": shown, "count": len(shown),
+            "total": len(lines),
+            "truncated": len(lines) > len(shown),
+            "detail": ("Cloud Scripting console (newest last); JPS install "
+                       "failures report the exact action error here")}
+
+
+async def _h_regions_list(client: JelasticClient, args: dict) -> dict:
+    regions = await client.regions_list()
+    return {"regions": regions, "count": len(regions)}
+
+
+async def _h_env_migrate(client: JelasticClient, args: dict) -> dict:
+    """Move an environment to another region: pre-flight check then migrate.
+
+    The result always carries the from -> to recap so the confirm card and
+    the history show exactly what moved where.
+    """
+    env_name = _req_str(args, "env_name")
+    region = _req_str(args, "region")
+    info = await client.env_info(env_name)
+    current = str(info.get("region") or "") or None
+    if current is not None and region == current:
+        raise ToolInputError(
+            f"environment [{env_name}] is already in region [{region}]; "
+            f"pick a different destination region")
+    known = await client.regions_list()
+    names = [r["name"] for r in known]
+    if names and region not in names:
+        raise ToolInputError(
+            f"unknown region [{region}]; available regions: "
+            + ", ".join(names))
+    check = await client.check_migration(env_name)
+    if not check.get("possible", True):
+        raise MigrationNotPossibleError(
+            None,
+            check.get("reason")
+            or ("the platform reports migration is not possible for this "
+                "environment right now"),
+            {"envName": env_name, "region": region})
+    result = await client.migrate_env(env_name, region)
+    recap = (f"[{env_name}] moved from [{current or 'unknown'}] "
+             f"to [{region}]")
+    return {"env_name": env_name, "from": current, "to": region,
+            "recap": recap, "migration": result,
+            "detail": (f"migration of [{env_name}] from [{current or 'unknown'}] "
+                       f"to [{region}] accepted (asynchronous); poll with "
+                       f"env_info and verify the region field")}
 
 
 async def _h_db_add(client: JelasticClient, args: dict) -> dict:
@@ -1832,17 +1958,49 @@ TOOLS: dict[str, ToolSpec] = {spec.name: spec for spec in [
                            "group (e.g. 'cp')."},
         }, ("env_name",), mutating=True), _h_deploy_archive),
     ToolSpec(
-        "deploy_jps",
-        "Install a JPS/marketplace manifest (URL or inline YAML) into an "
-        "environment. " + _CONFIRM_NOTE,
+        "jps_install",
+        "Install a JPS package (manifest URL or inline YAML/JSON) into an "
+        "environment - the custom-install path for packages that are not in "
+        "the marketplace. " + _CONFIRM_NOTE,
         _schema({
             "env_name": _ENV_NAME,
             "jps": {"type": "string", "maxLength": 65536,
                     "description": "JPS manifest URL (SSRF-guarded) or "
-                    "inline YAML/JSON text."},
+                                   "inline YAML/JSON text."},
             "settings": {"description": "Installation settings (object or "
                          "JSON string)."},
-        }, ("env_name", "jps"), mutating=True), _h_deploy_jps),
+        }, ("env_name", "jps"), mutating=True), _h_jps_install),
+    ToolSpec(
+        "jps_update",
+        "Apply a type:update JPS manifest to an existing environment "
+        "(app upgrade/patch from its vendor). " + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "jps": {"type": "string", "maxLength": 65536,
+                    "description": "JPS update manifest URL "
+                                   "(SSRF-guarded) or inline YAML/JSON "
+                                   "text."},
+        }, ("env_name", "jps"), mutating=True), _h_jps_update),
+    ToolSpec(
+        "jps_log",
+        "Cloud Scripting console: the exact errors JPS install/update "
+        "actions report (newest last). Read this whenever a JPS install "
+        "or update fails - the console carries the failing action's error.",
+        _schema({}, mutating=False), _h_jps_log),
+    ToolSpec(
+        "regions_list",
+        "Platform regions available for environments and migration.",
+        _schema({}, mutating=False), _h_regions_list),
+    ToolSpec(
+        "env_migrate",
+        "Move an environment to another region (pre-flight "
+        "checkmigrationpossibility + migrate). Confirm ONLY after showing "
+        "the user the from -> to recap (current region -> target region). "
+        + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "region": REGION,
+        }, ("env_name", "region"), mutating=True), _h_env_migrate),
     ToolSpec(
         "project_inspect",
         "Detect what a source project is (language, version, evidence) from "
@@ -2326,6 +2484,10 @@ def _friendly_error(exc: JelasticError) -> Tuple[str, str]:
         MethodNotAvailableError: ("method_not_available",
                                   "this platform does not expose this "
                                   "operation"),
+        MigrationNotPossibleError: (
+            "migration_not_possible",
+            "the platform reports migration is not possible for this "
+            "environment right now"),
         AccessDeniedError: ("access_denied",
                             "the platform refused: this session has no "
                             "rights for this operation"),
@@ -2342,7 +2504,8 @@ def _friendly_error(exc: JelasticError) -> Tuple[str, str]:
     for exc_type, (code, message) in mapping.items():
         if isinstance(exc, exc_type):
             if exc.message and code in ("invalid_parameter", "env_not_found",
-                                        "node_not_found"):
+                                        "node_not_found",
+                                        "migration_not_possible"):
                 message = exc.message
             return code, message
     return "platform_error", exc.message or "platform error"

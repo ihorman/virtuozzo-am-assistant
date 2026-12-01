@@ -444,6 +444,21 @@
 
   /* ---------------- boot ---------------- */
 
+  /* The dock-restore decision (chrome.storage.vapDockOpen -> openDock) is
+   * ASYNC and lands after first paint: probing the DOM for the dock root
+   * right after load races it — a restored dock covers the FAB and whatever
+   * expected none (tests, automation) gets a surprise interception. Once
+   * boot has applied the decision (dock present or deliberately absent) the
+   * root element carries data-vap-dock-restore="settled" so consumers can
+   * wait for the lifecycle instead of guessing. */
+  const DOCK_RESTORE_ATTR = "data-vap-dock-restore";
+
+  function markDockRestoreSettled() {
+    try {
+      document.documentElement.setAttribute(DOCK_RESTORE_ATTR, "settled");
+    } catch (_err) { /* ignore */ }
+  }
+
   async function boot() {
     const dashboard = isDashboard();
     const onPanelHost = await isPanelHost();
@@ -453,7 +468,9 @@
       if (!boot._retried) {
         boot._retried = true;
         setTimeout(boot, 2000);
+        return;
       }
+      markDockRestoreSettled();   // not a dashboard: nothing will be restored
       return;
     }
 
@@ -465,6 +482,7 @@
     } catch (_err) {
       /* ignore */
     }
+    markDockRestoreSettled();
 
     const context = captureContext();
     try {

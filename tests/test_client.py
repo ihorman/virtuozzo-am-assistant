@@ -278,6 +278,50 @@ def test_deploy_jps_logs_and_variables(make_client):
     run(scenario())
 
 
+def test_jps_update_and_regions_migration(make_client):
+    async def scenario():
+        async with make_client() as client:
+            await client.signin("demo", "demo")
+            await setup_env(client, "reg")
+
+            # type:update manifest + the Cloud Scripting console
+            body = await client.jps_update("reg", JPS_OK)
+            assert body["result"] == 0
+            console = await client.jps_log()
+            assert console["count"] >= 1
+            assert any("update" in line for line in console["lines"])
+
+            # regions + migration pre-flight + move
+            regions = await client.regions_list()
+            names = [r["name"] for r in regions]
+            assert names == ["default", "eu-1", "us-1"]
+            check = await client.check_migration("reg")
+            assert check == {"env_name": "reg", "possible": True, "reason": ""}
+            body = await client.migrate_env("reg", "eu-1")
+            assert body["result"] == 0
+            info = await client.env_info("reg")
+            assert info["region"] == "eu-1"
+
+            # environment not found maps to the typed error
+            with pytest.raises(EnvironmentNotFoundError):
+                await client.check_migration("ghost")
+    run(scenario())
+
+
+def test_jps_log_normalizes_line_list_shape():
+    """Some stands answer the console with a lines/array list, others with
+    plain body text - both must normalize to {lines, count}."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"result": 0,
+                                         "array": ["[info] one", "",
+                                                   "[error] two"]})
+
+    client = JelasticClient("https://mock.local", "tok",
+                            transport=httpx.MockTransport(handler))
+    console = run(client.jps_log())
+    assert console == {"lines": ["[info] one", "[error] two"], "count": 2}
+
+
 def test_env_stats_shape(make_client):
     async def scenario():
         async with make_client() as client:

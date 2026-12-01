@@ -129,9 +129,21 @@
     window.location.reload();
   });
 
+  /* ---------- compact widget popup window ---------- */
+
+  $("#btn-widget").addEventListener("click", () => {
+    window.open("/ui/?widget=1", "vam-widget",
+                "popup=yes,width=460,height=780,resizable=yes");
+  });
+
   /* ---------- boot ---------- */
 
   (async function boot() {
+    /* widget mode: compact popup window (opened via "Open as widget") */
+    if (new URLSearchParams(window.location.search).get("widget") === "1") {
+      document.body.classList.add("widget");
+      document.title = "Assistant";
+    }
     await updateHostLabel();
     const { sessionToken } = await chrome.storage.local.get("sessionToken");
     if (!sessionToken) {
