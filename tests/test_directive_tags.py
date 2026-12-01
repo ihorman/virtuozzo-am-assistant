@@ -29,10 +29,11 @@ def test_tag_with_json_args_is_parsed():
                          "args": {"env_name": "web1"}}
 
 
-def test_unknown_tag_stays_narration():
-    narration, directive = parse_directive("<not_a_tool></not_a_tool>")
+def test_unknown_tag_is_scrubbed_not_rendered():
+    narration, directive = parse_directive("Look: <not_a_tool></not_a_tool> done")
     assert directive is None
-    assert "not_a_tool" in narration
+    assert "not_a_tool" not in narration
+    assert "done" in narration
 
 
 def test_proper_fence_still_wins_over_tags():
@@ -42,3 +43,10 @@ def test_proper_fence_still_wins_over_tags():
     assert directive is not None
     assert directive["name"] == "envs_list"
     assert "<envs_list>" not in narration
+
+
+def test_function_style_tag_is_parsed():
+    raw = '<function=envs_list>' + '</function>'
+    narration, directive = parse_directive(raw)
+    assert directive is not None
+    assert directive == {"action": "call_tool", "name": "envs_list", "args": {}}

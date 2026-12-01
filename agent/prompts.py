@@ -142,6 +142,20 @@ _TOOL_TAG_RE = re.compile(
     r"|<([a-z_][a-z0-9_]*)\s*/>",
     re.DOTALL)
 
+#: some models emit OpenAI/Anthropic-ish tool tags instead:
+#: <function=envs_list> or
+#: <function=db_add><parameter name="env_name">web1
+
+
+_P_CLOSE = "<" + "/parameter>"
+_FN_TAG_RE = re.compile(
+    r"<function[=\s]([a-z_][a-z0-9_]*)\s*>(.*?)" + chr(60) + "/function>",
+    re.DOTALL)
+_PARAM_RE = re.compile(
+    r"<parameter[^>]*name=[\"']?([a-z_][a-z0-9_]*)[\"']?[^>]*>(.*?)" + _P_CLOSE,
+    re.DOTALL | re.IGNORECASE)
+_WRAPPER_RE = re.compile(r"</?tool_call[^>]*>")
+
 
 class DirectiveError(ValueError):
     """The model emitted a directive block that does not parse."""
@@ -179,34 +193,45 @@ def parse_directive(text: str) -> Tuple[str, Optional[dict]]:
     return _strip_tool_tags(narration), directive
 
 
+def _parse_tag_args(payload: str) -> dict:
+    """Args from a tag body: a JSON object, or name/value parameter tags."""
+    payload = (payload or "").strip()
+    if not payload:
+        return {}
+    try:
+        parsed = json.loads(payload)
+        if isinstance(parsed, dict):
+            return parsed
+    except ValueError:
+        pass
+    return {key: value.strip()
+            for key, value in _PARAM_RE.findall(payload)}
+
+
 def _directive_from_tag(text: str) -> Tuple[str, Optional[dict]]:
     """Recognize raw tool-call tags as call_tool directives.
 
-    Models sometimes write "<envs_list></envs_list>" instead of the vap
-    fence (user report: the raw tag was dumped into the chat and nothing
-    ran). Only KNOWN tool names count; anything else stays narration.
+    Models sometimes write tool tags (plain or function-style) instead of
+    the vap fence - user report: the raw tag was dumped into the chat and
+    nothing ran. Only KNOWN tool names count; anything else stays narration.
     """
-    match = _TOOL_TAG_RE.search(text)
+    match = _FN_TAG_RE.search(text) or _TOOL_TAG_RE.search(text)
     if not match:
-        return text.strip(), None
-    name = match.group(1) or match.group(3) or ""
+        return _strip_tool_tags(text), None
+    if match.re is _FN_TAG_RE:
+        name, payload = match.group(1), match.group(2)
+    else:
+        name, payload = match.group(1) or match.group(3), match.group(2)
     if name not in TOOLS:
-        return text.strip(), None
-    args: dict = {}
-    payload = (match.group(2) or "").strip()
-    if payload:
-        try:
-            parsed = json.loads(payload)
-            if isinstance(parsed, dict):
-                args = parsed
-        except ValueError:
-            args = {}
+        return _strip_tool_tags(text), None
     narration = (text[:match.start()] + text[match.end():]).strip()
     return _strip_tool_tags(narration), {
-        "action": "call_tool", "name": name, "args": args}
+        "action": "call_tool", "name": name, "args": _parse_tag_args(payload)}
 
 
 def _strip_tool_tags(text: str) -> str:
     """Raw tool tags never reach the user's eyes - whatever the model meant,
-    a rendered '<envs_list></envs_list>' is always wrong."""
+    a rendered tool tag in the chat is always wrong."""
+    text = _FN_TAG_RE.sub("", text)
+    text = _WRAPPER_RE.sub("", text)
     return _TOOL_TAG_RE.sub("", text).strip()
