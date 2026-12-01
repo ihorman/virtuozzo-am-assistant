@@ -44,6 +44,11 @@ body.light {
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
+/* The hidden attribute always wins. The render path shows/hides via the
+ * attribute; author display rules below (flex/inline-flex) must never defeat
+ * it — that mismatch left the env strip visible with no session (M3). */
+[hidden] { display: none !important; }
+
 html, body {
   height: 100%;
   overflow-x: hidden;

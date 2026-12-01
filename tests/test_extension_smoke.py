@@ -382,7 +382,13 @@ def test_sidepanel_chat_roundtrip_and_deploy_wizard(browser, agent_server, stati
     shot(panel, "hello-dark")
 
     # -- guided flow: ask -> confirm -> progress -> success --------------
-    panel.locator(".chip.suggestion", has_text="Deploy a new application").click()
+    # suggestion chips live in the EMPTY state — they hide with the hero once
+    # a conversation starts (hideEmpty), so reopen a fresh panel to click one
+    panel.close()
+    panel = open_sidepanel(web)
+    panel.wait_for_selector(".hero")
+    panel.locator(".chip.suggestion",
+                  has_text="Deploy a new application").click()
 
     panel.wait_for_selector(".card.ask")
     assert panel.locator(".card.ask .steps .step").count() >= 2
@@ -657,6 +663,43 @@ def test_env_strip_failure_is_never_silent(browser, agent_server):
     assert panel.locator(".env-strip-row").count() == 0
     assert panel.locator(".hero").is_visible()
     shot(panel, "env-strip-error-dark")
+    panel.close()
+
+
+# --------------------------------------------------------------------- #
+# 4f. hidden attribute must beat CSS display (error CLASS regression)    #
+# --------------------------------------------------------------------- #
+
+def test_hidden_attribute_beats_css_display(browser, agent_server):
+    """Error CLASS guard: the render path shows/hides via the `hidden`
+    attribute, but author CSS `display` rules (flex/inline-flex) override the
+    UA `[hidden]` rule and silently defeat it — the env strip stayed visible
+    with no session, and the same mismatch hid in #env-pill and #empty-state.
+    ANY element in the panel must actually disappear when hidden is set."""
+    web = browser()
+    panel = open_sidepanel(web)
+    panel.wait_for_selector(".hero")
+
+    leaks = panel.evaluate(
+        """() => {
+            const leaks = [];
+            for (const el of document.querySelectorAll('*')) {
+                if (!(el instanceof HTMLElement)) continue;
+                const was = el.hasAttribute('hidden');
+                el.hidden = true;
+                if (getComputedStyle(el).display !== 'none') {
+                    const cls = (el.className || '').trim().split(/\\s+/)
+                        .filter(Boolean).map(c => '.' + c).join('');
+                    leaks.push(el.tagName.toLowerCase() +
+                               (el.id ? '#' + el.id : '') + cls);
+                }
+                if (was) el.setAttribute('hidden', '');
+                else el.removeAttribute('hidden');
+            }
+            return leaks;
+        }"""
+    )
+    assert leaks == [], f"hidden attribute defeated by CSS display on: {leaks}"
     panel.close()
 
 
