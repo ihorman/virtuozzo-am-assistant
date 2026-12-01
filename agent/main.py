@@ -66,9 +66,12 @@ def _error(code: str, message: str, status: int) -> JSONResponse:
 
 
 #: numeric platform status codes -> stable lowercase words (live wire shapes
-#: carry either a ``statusName`` or a numeric ``status``)
-_STATUS_WORDS = {0: "stopped", 1: "running", 2: "sleep", 3: "creating",
-                 4: "deleting", 5: "starting", 6: "stopping", 7: "sleeping"}
+#: carry either a ``statusName`` or a numeric ``status``).
+#: Verified empirically on VHC 8.15.1 (2026-12-01): 1 = running, 4 = sleeping
+#: (the dashboard shows these envs as "Sleeping"). Codes 5/6/7 were invented
+#: once and mislabeled a sleeping env as "deleting" - only verified codes
+#: live here; anything else falls through as-is.
+_STATUS_WORDS = {0: "stopped", 1: "running", 2: "sleeping", 4: "sleeping"}
 
 
 def _status_word(env: dict) -> str:

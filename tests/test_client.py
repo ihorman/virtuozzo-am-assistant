@@ -221,6 +221,9 @@ def test_lifecycle_polling_roundtrip(make_client):
             await client.start_env("life")
             await client.wait_env_status("life", "running", timeout=10)
             await client.sleep_env("life")
+            info = await client.wait_env_status("life", "sleeping", timeout=10)
+            assert info["status"] == 2
+            # legacy vocabulary keeps working ("sleep" == "sleeping")
             info = await client.wait_env_status("life", "sleep", timeout=10)
             assert info["status"] == 2
     run(scenario())

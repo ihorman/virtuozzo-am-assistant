@@ -119,7 +119,21 @@ def test_status_word_maps_live_shapes():
     assert _status_word({"statusName": "running"}) == "running"
     assert _status_word({"statusName": "Sleep"}) == "sleep"
     # unmapped numeric codes arrive as "status_N" names -> fall back to code
-    assert _status_word({"statusName": "status_3", "status": 3}) == "creating"
-    assert _status_word({"status": 2}) == "sleep"
+    assert _status_word({"statusName": "status_3", "status": 3}) == "status_3"
+    assert _status_word({"status": 2}) == "sleeping"
     assert _status_word({"status": 0}) == "stopped"
     assert _status_word({}) == "unknown"
+
+
+def test_status_words_only_verified_codes(app):
+    """Regression (user: "пишет статус Deleting вместо Sleeping"): VHC sends
+    status=4 for sleeping environments - it must read 'sleeping', never an
+    invented word like 'deleting'."""
+    from agent.main import _STATUS_WORDS, _status_word
+    assert _STATUS_WORDS[4] == "sleeping"
+    assert _status_word({"status": 4}) == "sleeping"
+    assert _status_word({"status": 1}) == "running"
+    assert _status_word({"statusName": "Sleeping"}) == "sleeping"
+    # unknown codes stay unknown, never a made-up word
+    assert _status_word({"status": 99}) == "status_99"
+    assert "deleting" not in _STATUS_WORDS.values()

@@ -168,11 +168,13 @@ RESULT_CODE_MAP: dict[int, type] = {
 }
 
 #: Numeric env ``status`` -> status name (the classic stable-state catalog).
-#: Verified live on VHC 8.15.1: ``status: 1`` = running, and there is NO
+#: Verified live on VHC 8.15.1: ``status: 1`` = running, ``status: 4`` =
+#: sleeping (the dashboard shows those envs as "Sleeping"), and there is NO
 #: ``statusName`` field at all - so the client synthesizes one. Any code
 #: outside this map becomes ``status_<n>``: it can never match a wait target,
 #: which is exactly "treat unknown values as not running".
-STATUS_BY_CODE: dict[int, str] = {0: "stopped", 1: "running", 2: "sleep"}
+STATUS_BY_CODE: dict[int, str] = {0: "stopped", 1: "running", 2: "sleeping",
+                                  4: "sleeping"}
 
 
 def _normalize_env(env: dict) -> dict:
@@ -1165,7 +1167,13 @@ class JelasticClient:
         observed: Any = None
         while True:
             observed = await self.env_info(env_name)  # EnvironmentNotFound re-raises
-            if observed.get("statusName") in statuses:
+            word = observed.get("statusName")
+            # exact match, or vocabulary drift between whole words
+            # ("sleep" <-> "sleeping"): one being a prefix of the other
+            if word in statuses or any(
+                    isinstance(word, str) and word and s and
+                    (word.startswith(s) or s.startswith(word))
+                    for s in statuses if isinstance(s, str)):
                 return observed
             if time.monotonic() >= deadline:
                 raise OperationTimeout(
