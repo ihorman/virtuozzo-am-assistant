@@ -103,10 +103,28 @@ def summarize(name: str, args: dict, payload: Any, ok: bool) -> str:
         return (f"deployed {args.get('url') or args.get('archive')} to "
                 f"[{args.get('env_name')}] context "
                 f"{args.get('context') or 'ROOT'}")
-    if name == "deploy_jps":
+    if name == "jps_install":
         jps = str(args.get("jps") or "")
         shown = jps if jps.startswith(("http://", "https://")) else "<inline>"
         return f"installed {shown} into [{args.get('env_name')}]"
+    if name == "jps_update":
+        jps = str(args.get("jps") or "")
+        shown = jps if jps.startswith(("http://", "https://")) else "<inline>"
+        return f"updated [{args.get('env_name')}] with {shown}"
+    if name == "jps_log":
+        lines = payload.get("lines") or []
+        if not lines:
+            return "Cloud Scripting console is empty (no JPS action errors)"
+        tail = "; ".join(str(line) for line in lines[-3:])
+        return (f"Cloud Scripting console, {len(lines)} line(s), newest "
+                f"last: {tail}")
+    if name == "regions_list":
+        names = [str(r.get("name")) for r in payload.get("regions") or []]
+        return ("regions: " + ", ".join(names)) if names else "no regions"
+    if name == "env_migrate":
+        return str(payload.get("recap")
+                   or f"[{args.get('env_name')}] moved to "
+                      f"[{args.get('region')}]")
     if name == "db_add":
         return (f"database node group added to [{args.get('env_name')}] "
                 f"(asynchronous)")
@@ -172,3 +190,20 @@ def summarize(name: str, args: dict, payload: Any, ok: bool) -> str:
         return (f"operation still in progress ({payload.get('op')}); "
                 f"last observed: {str(payload.get('observed'))[:80]}")
     return f"{name} completed"
+
+
+def ram_label(cloudlets) -> str:
+    """Human RAM size for a cloudlet count (1 cloudlet = 128 MB).
+
+    Shown in parentheses next to cloudlet numbers so users see memory,
+    not just platform units: "8 cloudlets (1 GB RAM)".
+    """
+    try:
+        mb = int(cloudlets) * 128
+    except (TypeError, ValueError):
+        return ""
+    if mb >= 1024:
+        gb = mb / 1024
+        text = f"{gb:.2f}".rstrip("0").rstrip(".")
+        return f"{text} GB RAM"
+    return f"{mb} MB RAM"

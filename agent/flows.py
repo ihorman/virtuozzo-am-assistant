@@ -27,7 +27,8 @@ from typing import Callable, Optional, Sequence, Tuple
 from .context import FlowContext, match_option
 from .diagnose import diagnose, repair_plan_is_safe
 from .tools import ToolOutcome
-from .tools_util import SECRET_VAR_RE, mask_value, slugify_env_name
+from .tools_util import (SECRET_VAR_RE, mask_value, ram_label,
+                          slugify_env_name)
 
 from mcp.tools import TOOLS
 from mcp.deploy_templates import (language_display, language_tier,
@@ -664,7 +665,7 @@ async def deploy_app(ctx: FlowContext) -> None:
     cloudlets = _parse_cloudlets(str(p["cloudlets"])) if p.get("cloudlets") \
         else _parse_cloudlets(await ctx.ask(
             "How much power should it get?",
-            ["Dev - 4 cloudlets", "Prod - 12 cloudlets"]), default=8)
+            ["Dev - 4 cloudlets (512 MB RAM)", "Prod - 12 cloudlets (1.5 GB RAM)"]), default=8)
 
     # 5. domain / SSL ------------------------------------------------------
     ssl_param = p.get("ssl")
@@ -676,7 +677,7 @@ async def deploy_app(ctx: FlowContext) -> None:
     # RECAP -> confirm -----------------------------------------------------
     db_part = f" + {db}" if db else ""
     recap = (f"Create environment **{env_name}** with `{stack}`{db_part}, "
-             f"{cloudlets} cloudlets per node, deploy {app_desc}"
+             f"{cloudlets} cloudlets ({ram_label(cloudlets)}) per node, deploy {app_desc}"
              + (", free SSL on" if ssl else ", SSL off") + ".")
     approved = await ctx.confirm(recap, actions=["create environment",
                                                  "deploy application"])
@@ -779,7 +780,7 @@ async def deploy_app(ctx: FlowContext) -> None:
     body = (f"- Environment: `{env_name}`\n"
             f"- URL: `{app_url}`\n"
             f"- Stack: `{stack}`" + (f" + `{db}`" if db else "") + "\n"
-            f"- Resources: {cloudlets} cloudlets per node\n")
+            f"- Resources: {cloudlets} cloudlets ({ram_label(cloudlets)}) per node\n")
     await ctx.card(
         "success", "Deployment complete", body,
         [{"label": "Open app", "url": app_url, "action": "open_url",
@@ -846,7 +847,7 @@ async def create_environment(ctx: FlowContext) -> None:
     cloudlets = _parse_cloudlets(str(p["cloudlets"])) if p.get("cloudlets") \
         else _parse_cloudlets(await ctx.ask(
             "How much power should it get?",
-            ["Dev - 4 cloudlets", "Prod - 12 cloudlets"]), default=8)
+            ["Dev - 4 cloudlets (512 MB RAM)", "Prod - 12 cloudlets (1.5 GB RAM)"]), default=8)
 
     ssl_param = p.get("ssl")
     ssl = _parse_ssl(ssl_param) if ssl_param is not None else \
@@ -856,7 +857,7 @@ async def create_environment(ctx: FlowContext) -> None:
 
     db_part = f" + `{db}`" if db else ""
     recap = (f"Create environment **{env_name}** with `{stack}`{db_part}, "
-             f"{cloudlets} cloudlets per node"
+             f"{cloudlets} cloudlets ({ram_label(cloudlets)}) per node"
              + (", free SSL on." if ssl else ", SSL off."))
     approved = await ctx.confirm(recap, actions=["create environment"])
     if not approved:
@@ -897,7 +898,7 @@ async def create_environment(ctx: FlowContext) -> None:
 
     body = (f"- Environment: `{env_name}`\n"
             f"- Stack: `{stack}`" + (f" + `{db}`" if db else "") + "\n"
-            f"- Resources: {cloudlets} cloudlets per node\n"
+            f"- Resources: {cloudlets} cloudlets ({ram_label(cloudlets)}) per node\n"
             f"- URL: `{domain or 'pending'}`\n\n"
             f"_Next: deploy an application to it — just say the word._")
     await ctx.card(
@@ -939,7 +940,7 @@ async def db_add(ctx: FlowContext) -> None:
     cloudlets = _parse_cloudlets(str(p["cloudlets"])) if p.get("cloudlets") \
         else _parse_cloudlets(await ctx.ask(
             "How much power should the database get?",
-            ["Dev - 4 cloudlets", "Prod - 12 cloudlets"]), default=8)
+            ["Dev - 4 cloudlets (512 MB RAM)", "Prod - 12 cloudlets (1.5 GB RAM)"]), default=8)
 
     if p.get("credentials") is None:
         choice = await ctx.ask(
@@ -953,7 +954,7 @@ async def db_add(ctx: FlowContext) -> None:
                            "after the database is up.")
 
     recap = (f"Add a **{engine} {version}** database node to `{env_name}` "
-             f"({cloudlets} cloudlets).")
+             f"({cloudlets} cloudlets, {ram_label(cloudlets)}).")
     approved = await ctx.confirm(recap, actions=["add database node"])
     if not approved:
         await ctx.say("Cancelled — I changed nothing.")
@@ -1022,14 +1023,14 @@ async def scale(ctx: FlowContext) -> None:
     node_id = hottest.get("id") or hottest.get("nodeId")
     current = int(hottest.get("fixedCloudlets") or 0) + \
         int(hottest.get("flexibleCloudlets") or 0)
-    size_note = f" with {current} cloudlets" if current else ""
+    size_note = f" with {current} cloudlets ({ram_label(current)})" if current else ""
     await ctx.say(f"Node **{hottest.get('displayName') or node_id}** is "
                   f"using CPU {hottest.get('cpu')}% / RAM "
                   f"{hottest.get('ram')}%{size_note}.")
 
     choice = await ctx.ask(
         f"How should I scale node {node_id}?",
-        ["Scale to 12 cloudlets (Prod)", "Scale to 24 cloudlets (High load)",
+        ["Scale to 12 cloudlets (Prod \u00b7 1.5 GB RAM)", "Scale to 24 cloudlets (High load \u00b7 3 GB RAM)",
          "Keep it as is"])
     target = _parse_cloudlets(choice, default=0)
     if not target or "keep" in choice.lower():
@@ -1037,7 +1038,7 @@ async def scale(ctx: FlowContext) -> None:
         return
 
     approved = await ctx.confirm(
-        f"Scale node {node_id} of `{env_name}` to {target} cloudlets "
+        f"Scale node {node_id} of `{env_name}` to {target} cloudlets ({ram_label(target)}) "
         f"(1 fixed + {target - 1} flexible).",
         actions=["scale node"])
     if not approved:
@@ -1058,7 +1059,7 @@ async def scale(ctx: FlowContext) -> None:
                                progress="Re-reading usage")
     await ctx.card(
         "success", "Scaling applied",
-        f"Node {node_id} of `{env_name}` now runs with {target} cloudlets.\n"
+        f"Node {node_id} of `{env_name}` now runs with {target} cloudlets ({ram_label(target)}).\n"
         f"- After: {(after.summary if after.ok else 'usage not readable yet')}",
         [{"label": "Open dashboard", "url": f"{ctx.tools.auth.host}/",
           "action": "open_url", "payload": {}}])
@@ -1844,8 +1845,10 @@ async def usage_report(ctx: FlowContext) -> None:
              "| Environment | Nodes | Cloudlets | Cost |",
              "|---|---|---|---|"]
     for row in rows:
+        cl = row.get("cloudlets")
+        cl_cell = f"{cl} ({ram_label(cl)})" if ram_label(cl) else f"{cl}"
         lines.append(f"| `{row.get('envName')}` | {row.get('nodes')} | "
-                     f"{row.get('cloudlets')} | ${row.get('cost')} |")
+                     f"{cl_cell} | ${row.get('cost')} |")
     if rows:
         lines.append(f"| **Total** | | | **${total}** |")
     else:
@@ -1856,7 +1859,8 @@ async def usage_report(ctx: FlowContext) -> None:
         priciest = max(rows, key=lambda r: float(r.get("cost") or 0))
         insight = (f"\n**One insight:** `{priciest.get('envName')}` is your "
                    f"biggest cost at **${priciest.get('cost')}** — it runs "
-                   f"{priciest.get('cloudlets')} cloudlets across "
+                   f"{priciest.get('cloudlets')} cloudlets "
+                   f"({ram_label(priciest.get('cloudlets'))}) across "
                    f"{priciest.get('nodes')} node(s). Stopping or shrinking "
                    f"it when it is idle is the fastest way to spend less.")
     quota_bits = []
@@ -2728,7 +2732,7 @@ async def custom_deploy(ctx: FlowContext) -> None:
         use_all = use_all or use_all_now
 
     # 5. size / database / SSL / domain - questions with defaults
-    size_default = "8 cloudlets"
+    size_default = "8 cloudlets (1 GB RAM)"
     cloudlets = 8
     db = None
     ssl = True
@@ -2744,7 +2748,7 @@ async def custom_deploy(ctx: FlowContext) -> None:
     else:
         size, size_default_pick, use_all_now = await _ask_with_default(
             ctx, "How much power should it get?", size_default,
-            ["8 cloudlets", "Dev - 4 cloudlets", "Prod - 12 cloudlets",
+            ["8 cloudlets", "Dev - 4 cloudlets (512 MB RAM)", "Prod - 12 cloudlets (1.5 GB RAM)",
              "High load - 24 cloudlets"])
         cloudlets = _parse_cloudlets(size, default=8)
         if not size_default_pick:
@@ -2914,7 +2918,7 @@ async def custom_deploy(ctx: FlowContext) -> None:
             f"- Environment: `{env_name}`\n"
             + (f"- URL: `{app_url}`\n" if app_url else "")
             + f"- Stack: `{stack}`" + (f" + `{db}`" if db else "") + "\n"
-            + f"- Resources: {cloudlets} cloudlets per node\n")
+            + f"- Resources: {cloudlets} cloudlets ({ram_label(cloudlets)}) per node\n")
     if custom_domain:
         issuer = "Let's Encrypt" if ssl else "no SSL"
         body += f"- Domain: `{custom_domain}` (custom, {issuer})\n"
