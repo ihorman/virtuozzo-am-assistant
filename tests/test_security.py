@@ -509,6 +509,40 @@ def test_mask_inline_secret_fragments():
     assert "session=***" in masked and "password=***" in masked
 
 
+def test_mask_secrets_keeps_boolean_flags():
+    """Booleans under secret-looking keys are metadata (a marketplace
+    question's ``secret: true`` marker), not secret values - masking them
+    to the string '***' corrupts the contract."""
+    masked = mask_secrets({"secret": True, "password": "hunter2",
+                           "nested": [{"token": False, "session": "tok"}]})
+    assert masked["secret"] is True
+    assert masked["password"] == "***"
+    assert masked["nested"][0]["token"] is False
+    assert masked["nested"][0]["session"] == "***"
+
+
+def test_validate_args_object_list_values():
+    """Object payloads keep scalars-only unless the property opts into
+    ``listValues`` (marketplace install settings carry multi-select
+    answers); nested structures stay refused either way."""
+    strict = {"type": "object", "maxProperties": 5}
+    flexible = {"type": "object", "maxProperties": 5, "listValues": True}
+    schema = {"type": "object", "properties": {"settings": flexible,
+                                               "vars": strict}}
+    security.validate_args(schema, {"settings": {"regions": ["eu1", "eu2"]}},
+                           "marketplace_install")
+    with pytest.raises(ParamRejected):
+        security.validate_args(schema, {"vars": {"X": ["a"]}}, "env_var_set")
+    with pytest.raises(ParamRejected):
+        security.validate_args(
+            schema, {"settings": {"regions": [{"nested": 1}]}},
+            "marketplace_install")
+    with pytest.raises(ParamRejected):
+        security.validate_args(
+            schema, {"settings": {"regions": list(range(30))}},
+            "marketplace_install")
+
+
 def test_tool_results_mask_secrets():
     """env_var_get returns platform variables — secret-looking values are
     masked in the tool result."""

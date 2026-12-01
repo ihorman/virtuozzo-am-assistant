@@ -162,10 +162,29 @@ def create_app(state: Optional[MockJelastic] = None) -> FastAPI:
                 p.get("session"), p.get("envName"), p.get("name"),
                 p.get("nodeGroup")))
 
+        # Marketplace (live VHC 8.15.1 wire forms).
         if method == "marketplace/app/rest/getcategories":
             return _envelope(*st.getcategories(p.get("session")))
         if method == "marketplace/app/rest/getlist":
-            return _envelope(*st.getapplist(p.get("session"), p.get("category")))
+            return _envelope(*st.getapplist(p.get("session"), p.get("category"),
+                                           p.get("search")))
+        if method == "marketplace/app/rest/getappinfo":
+            return _envelope(*st.getappinfo(p.get("session"),
+                                           p.get("id") or p.get("app")))
+        if method == "marketplace/app/rest/getaddonlist":
+            return _envelope(*st.getaddonlist(p.get("session"),
+                                             p.get("app") or p.get("id")))
+        if method == "marketplace/app/rest/install":
+            return _envelope(*st.installapp(
+                p.get("session"), p.get("id") or p.get("app"),
+                p.get("envName"), p.get("settings")))
+        if method == "marketplace/installation/rest/getlist":
+            return _envelope(*st.installation_getlist(p.get("session"),
+                                                     p.get("envName")))
+        if method == "marketplace/installation/rest/uninstall":
+            return _envelope(*st.installation_uninstall(
+                p.get("session"), p.get("appUniqueName") or p.get("id"),
+                p.get("envName")))
         if method == "environment/control/rest/gettemplates":
             return _envelope(*st.gettemplates(
                 p.get("session"), p.get("nodeGroup")))

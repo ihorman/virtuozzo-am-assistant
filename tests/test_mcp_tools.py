@@ -40,6 +40,8 @@ PLAN_TOOLS = {
     "env_var_set", "ssl_letsencrypt", "marketplace_list", "templates_list",
     "quota_get", "op_result",
     "project_inspect", "deploy_vcs", "app_healthcheck", "deploy_any",
+    "marketplace_search", "marketplace_details", "marketplace_addons",
+    "marketplace_install", "marketplace_installed", "marketplace_uninstall",
     "domain_bind", "domain_unbind", "env_clone", "env_restart", "node_restart",
     "endpoint_open", "endpoint_close", "firewall_rule_add",
     "firewall_rule_remove", "file_list", "file_read", "file_upload",
@@ -295,8 +297,10 @@ def test_envs_list_and_read_roundtrip(mcp_server, auth, raw, state):
     categories = result_payload(call(mcp_server, auth, "marketplace_list", {}))
     assert categories["categories"][0]["name"]
     apps = result_payload(call(mcp_server, auth, "marketplace_list",
-                               {"category": 2}))
-    assert apps["apps"] and all(a["category"] == 2 for a in apps["apps"])
+                               {"category": "apps/databases"}))
+    assert apps["apps"] and all(
+        any("apps/databases" in c for c in a["categories"])
+        for a in apps["apps"])
 
     templates = result_payload(call(mcp_server, auth, "templates_list",
                                     {"node_group": "db"}))

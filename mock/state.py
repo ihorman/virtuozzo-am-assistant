@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from .codes import (
+    APP_NOT_FOUND,
+    APP_NOT_INSTALLED,
     AUTH_FAILED,
     CONFIRMATION_FAILED,
     DELETE_IN_PROGRESS,
@@ -93,38 +95,156 @@ def _valid_cron(value: Any) -> bool:
     return True
 
 # --- static catalog data (marketplace / templates) -------------------------
+#
+# Marketplace shapes mirror the LIVE VHC 8.15.1 wire (verified against
+# app.vhc.virtuozzo.com; see docs/live-api-notes.md):
+# - getcategories -> {"objects": [{name: "apps/<slug>", index, title: {en}}]}
+# - getlist -> {"apps": [...], "total": N}; server-side search/category are
+#   IGNORED (every probe, incl. nonsense searches, returned the full catalog)
+# - getappinfo -> {"app": {..., "jps": {"settings": {"fields": [...]}}},
+#                  "settings": {}}; looked up by the app_id STRING (numeric
+#   ids answer 11000 "Application [103] not found")
+# - install -> POST id=<app_id> + envName (+ settings JSON string); the
+#   missing-envName error is "invalid parameter, param [env.shortdomain] is
+#   required"
+# - installation/uninstall -> appUniqueName (11033 "application is not
+#   installed!" on a miss); installation/getlist is NOT deployed on VHC
+#   (1702 "script = api.installation.GetList not found")
 
 MARKETPLACE_CATEGORIES = [
-    {"id": 1, "name": "Applications"},
-    {"id": 2, "name": "Databases"},
-    {"id": 3, "name": "Docker & Containers"},
-    {"id": 4, "name": "Add-ons"},
+    {"name": "apps/clusters", "index": 20000, "title": {"en": "Clusters"}},
+    {"name": "apps/content-management", "index": 40000,
+     "title": {"en": "Content Management"}},
+    {"name": "apps/databases", "index": 60000, "title": {"en": "Databases"}},
+    {"name": "apps/other", "index": 90000, "title": {"en": "Other"}},
 ]
 
 MARKETPLACE_APPS = [
-    {"id": 14, "name": "WordPress", "category": 1,
-     "description": "Single-instance WordPress with MySQL"},
-    {"id": 15, "name": "WordPress Cluster", "category": 1,
-     "description": "Highly-available WordPress cluster"},
-    {"id": 16, "name": "Nextcloud", "category": 1,
-     "description": "Self-hosted file sync and collaboration"},
-    {"id": 17, "name": "Magento", "category": 1,
-     "description": "E-commerce platform with MySQL and Redis"},
-    {"id": 21, "name": "MySQL", "category": 2,
-     "description": "MySQL database node"},
-    {"id": 22, "name": "MariaDB", "category": 2,
-     "description": "MariaDB database node"},
-    {"id": 23, "name": "PostgreSQL", "category": 2,
-     "description": "PostgreSQL database node"},
-    {"id": 24, "name": "Redis", "category": 2,
-     "description": "Redis in-memory data store"},
-    {"id": 31, "name": "Docker CE", "category": 3,
-     "description": "Docker Engine on a standalone container"},
-    {"id": 41, "name": "Let's Encrypt SSL", "category": 4,
-     "description": "Free SSL certificates for custom domains"},
-    {"id": 42, "name": "NFS Storage", "category": 4,
-     "description": "Shared NFS storage node"},
+    {"id": 57, "app_id": "wordpress", "name": "WordPress Standalone Kit",
+     "shortDescription": "Standalone WordPress with MySQL and one-click "
+                        "add-ons",
+     "logo": "https://example.com/logos/wordpress.svg", "jpsType": "install",
+     "categories": ["apps/content-management"],
+     "jps": {"settings": {"fields": [
+         {"name": "php_engine", "type": "list", "caption": "PHP version",
+          "default": "php8.5", "required": True,
+          "values": [{"caption": "PHP 8.5", "value": "php8.5"},
+                     {"caption": "PHP 8.4", "value": "php8.4"},
+                     {"caption": "PHP 8.3", "value": "php8.3"}]},
+         {"name": "displayfield", "type": "displayfield",
+          "caption": "Advanced Features"},
+         {"name": "ls-addon", "type": "checkbox",
+          "caption": "Install LiteSpeed High-Performance Web Server",
+          "value": True},
+         {"name": "mu-addon", "type": "checkbox",
+          "caption": "Install WordPress Multisite Network", "value": False},
+         {"name": "woocommerce", "type": "checkbox",
+          "caption": "Install WooCommerce", "value": False},
+     ]}}},
+    {"id": 68, "app_id": "wordpress-cluster",
+     "name": "WordPress Cluster Kit v2",
+     "shortDescription": "Highly-available WordPress cluster",
+     "logo": "https://example.com/logos/wordpress-cluster.svg",
+     "jpsType": "install",
+     "categories": ["apps/clusters", "apps/content-management"],
+     "jps": {"settings": {"fields": [
+         {"name": "envName", "type": "envname", "caption": "Environment",
+          "required": True, "randomName": True},
+         {"name": "wp_protect", "type": "checkbox",
+          "caption": "WordPress Brute Force Attack Protection", "value": True},
+     ]}}},
+    {"id": 103, "app_id": "wordpress-cluster-multiregions-v1",
+     "name": "Multi-Region WordPress Cluster v1 (Alpha)",
+     "shortDescription": "Enterprise-grade WordPress Cluster with automatic "
+                        "distribution across several regions.",
+     "logo": "https://example.com/logos/wp-multiregion.svg",
+     "jpsType": "install",
+     "categories": ["apps/clusters", "apps/content-management"],
+     "jps": {"settings": {"fields": [
+         {"name": "db_async_topology", "type": "list",
+          "caption": "Database Topology", "default": "async",
+          "required": True,
+          "values": [{"value": "async",
+                      "caption": "Primary Replication with Extra Replicas"},
+                     {"value": "sync",
+                      "caption": "Galera Synchronous Replication"}],
+          "showIf": {
+              "async": [{"name": "regions", "type": "regionlist",
+                         "caption": "Regions", "required": True,
+                         "multiSelect": True, "min": 2, "max": 5,
+                         "tooltip": "Select the destination regions. The "
+                                    "first selected region hosts the primary "
+                                    "cluster."}],
+              "sync": [{"name": "regions", "type": "regionlist",
+                        "caption": "Regions", "required": True,
+                        "multiSelect": True, "min": 3, "max": 5}]}},
+         {"name": "loadGrowth", "type": "list", "caption": "Scaling Strategy",
+          "default": "slow", "required": True,
+          "values": [{"value": "slow", "caption": "Slow growth"},
+                     {"value": "medium", "caption": "Medium growth"},
+                     {"value": "fast", "caption": "Fast growth"}]},
+         {"name": "envName", "type": "envname", "caption": "Environment",
+          "required": True, "randomName": True},
+         {"name": "waf", "type": "checkbox",
+          "caption": "Web Application Firewall", "value": True},
+     ]}}},
+    {"id": 27, "app_id": "mysql-cluster-main",
+     "name": "MySQL/MariaDB/Percona Cluster",
+     "shortDescription": "A set of MySQL/MariaDB/Percona cluster topologies",
+     "logo": "https://example.com/logos/mysql-cluster.svg",
+     "jpsType": "install",
+     "categories": ["apps/clusters", "apps/databases"],
+     "jps": {"settings": {"fields": [
+         {"name": "db_type", "type": "list", "caption": "Database Engine",
+          "default": "mysql", "required": True,
+          "values": [{"value": "mysql", "caption": "MySQL"},
+                     {"value": "mariadb", "caption": "MariaDB"},
+                     {"value": "percona", "caption": "Percona"}]},
+         {"name": "replication_type", "type": "list",
+          "caption": "Replication Type", "default": "async", "required": True,
+          "values": [{"value": "async", "caption": "Asynchronous replication"},
+                     {"value": "sync", "caption": "Galera synchronous "
+                                                  "replication"}]},
+         {"name": "db_user", "type": "string", "caption": "Database User",
+          "default": "jelastic", "required": True,
+          "regex": "^[a-zA-Z_][a-zA-Z0-9_]{0,29}$"},
+         {"name": "db_pass", "type": "string",
+          "caption": "Database Password", "required": True,
+          "default": "autogenerated-pa55",
+          "regex": "^.{6,64}$"},
+     ]}}},
+    {"id": 59, "app_id": "letsencrypt-ssl-addon",
+     "name": "Let's Encrypt Free SSL",
+     "shortDescription": "Free SSL certificates for custom domains",
+     "logo": "https://example.com/logos/letsencrypt.svg",
+     "jpsType": "install",
+     "categories": ["apps/other"],
+     "jps": {"settings": {"fields": [
+         {"name": "customDomains", "type": "string",
+          "caption": "External Domain(s)",
+          "placeholder": "leave blank to use this environment domain",
+          "required": False,
+          "regex": "^$|^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(,"
+                   "[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)*$"},
+     ]}}},
 ]
+
+#: Add-on packages offered per installed app (getaddonlist).
+MARKETPLACE_ADDONS = {
+    "wordpress": [
+        {"id": 117, "app_id": "wp-backup",
+         "name": "WordPress Backup/Restore",
+         "shortDescription": "Backup add-on for the WordPress application "
+                             "root directory"},
+        {"id": 112, "app_id": "wp-restore", "name": "Backup Storage",
+         "shortDescription": "Centralized storage repository for backups"},
+    ],
+    "mysql-cluster-main": [
+        {"id": 115, "app_id": "db-backup",
+         "name": "Database Backup/Restore",
+         "shortDescription": "Backup add-on for databases"},
+    ],
+}
 
 TEMPLATES = [
     {"nodeType": "php", "name": "PHP", "versions": ["8.3", "8.2", "8.1"],
@@ -1010,26 +1130,184 @@ class MockJelastic:
 
     # -- catalogs, quotas, SSL ----------------------------------------------
 
+    # -- marketplace (live VHC 8.15.1 shapes) -------------------------------
+
+    @staticmethod
+    def _mp_row(app: dict, *, installed: bool = False) -> dict:
+        """Catalog row as getlist returns it (manifest excluded)."""
+        row = {k: v for k, v in app.items() if k != "jps"}
+        row["isInstalled"] = installed
+        return row
+
+    @staticmethod
+    def _mp_find(app_key: Optional[str]) -> Optional[dict]:
+        """Look a package up by its app_id STRING (live rejects numeric ids)."""
+        for app in MARKETPLACE_APPS:
+            if app["app_id"] == app_key:
+                return app
+        return None
+
+    def _installed_app_ids(self) -> set:
+        installed = set()
+        for env in self.envs.values():
+            for rec in env.installations:
+                if rec.get("appUniqueName"):
+                    installed.add(rec.get("app_id"))
+        return installed
+
     def getcategories(self, session: Optional[str]):
         code = self._auth(session)
         if code != OK:
             return code, {"error": "session expired or invalid"}
-        return OK, {"categories": [dict(c) for c in MARKETPLACE_CATEGORIES]}
+        # Live shape: "objects" with slug names and localized titles.
+        return OK, {"objects": [dict(c) for c in MARKETPLACE_CATEGORIES]}
 
-    def getapplist(self, session: Optional[str], category: Optional[str] = None):
+    def getapplist(self, session: Optional[str], category: Optional[str] = None,
+                   search: Optional[str] = None):
         code = self._auth(session)
         if code != OK:
             return code, {"error": "session expired or invalid"}
-        apps = [dict(a) for a in MARKETPLACE_APPS]
-        if category not in (None, ""):
-            try:
-                cat_id = int(category)
-            except (TypeError, ValueError):
+        # Live behavior (verified): search/category are IGNORED - the full
+        # catalog comes back on every request. Filtering is the client's job.
+        installed = self._installed_app_ids()
+        apps = [self._mp_row(a, installed=a["app_id"] in installed)
+                for a in MARKETPLACE_APPS]
+        return OK, {"apps": apps, "total": len(apps)}
+
+    def getappinfo(self, session: Optional[str], app_id: Optional[str] = None):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        app = self._mp_find(app_id)
+        if app is None:
+            # Live exact shape: 11000 "Application [x] not found".
+            return APP_NOT_FOUND, {
+                "error": f"Application [{app_id}] not found",
+                "methodName": "eval", "source": "marketplace",
+            }
+        detail = self._mp_row(app, installed=app["app_id"] in
+                              self._installed_app_ids())
+        detail["jps"] = json.loads(json.dumps(app.get("jps") or {}))
+        detail["description"] = app.get("shortDescription", "")
+        return OK, {"app": detail, "settings": {}}
+
+    def getaddonlist(self, session: Optional[str], app_id: Optional[str] = None):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        if self._mp_find(app_id) is None:
+            return APP_NOT_FOUND, {
+                "error": f"Application [{app_id}] not found",
+                "methodName": "eval", "source": "marketplace",
+            }
+        return OK, {"addons": [dict(a)
+                               for a in MARKETPLACE_ADDONS.get(app_id or "",
+                                                               [])]}
+
+    def installapp(self, session: Optional[str], app_id: Optional[str] = None,
+                   env_name: Optional[str] = None,
+                   settings: Optional[Any] = None):
+        """Marketplace install (AppService.Install): id=<app_id> + envName.
+
+        The install CREATES a new environment (WordPress-style packages), so
+        an occupied name answers like createenvironment.
+        """
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        app = self._mp_find(app_id)
+        if app is None:
+            return APP_NOT_FOUND, {
+                "error": f"Application [{app_id}] not found",
+                "methodName": "eval", "source": "marketplace",
+            }
+        if not env_name:
+            # Live exact error (verified): missing envName.
+            return INVALID_PARAMETER, {
+                "error": "invalid parameter, param [env.shortdomain] is "
+                         "required for method [Install]"
+            }
+        if not ENV_NAME_RE.match(str(env_name)):
+            return INVALID_PARAMETER, {
+                "error": "invalid parameter [env.shortdomain] for method "
+                         "[Install]"
+            }
+        if settings is not None:
+            if isinstance(settings, str):
+                try:
+                    settings = json.loads(settings)
+                except ValueError:
+                    return INVALID_PARAMETER, {
+                        "error": "invalid parameter [settings] for method "
+                                 "[Install]"
+                    }
+            if not isinstance(settings, dict):
                 return INVALID_PARAMETER, {
-                    "error": "invalid parameter [category] for method [GetList]"
+                    "error": "invalid parameter [settings] for method [Install]"
                 }
-            apps = [a for a in apps if a["category"] == cat_id]
-        return OK, {"apps": apps}
+        self.advance_all()
+        code, created = self.createenvironment(
+            session, {"shortdomain": str(env_name)}, None)
+        if code != OK:
+            return code, created
+        env = self.envs[str(env_name)]
+        record = {
+            "id": len(env.installations) + 1,
+            "appUniqueName": f"{app['app_id']}@{env.name}",
+            "app_id": app["app_id"],
+            "name": app["name"],
+            "envName": env.name,
+            "installedOn": self._now(),
+            "status": "success",
+            "settings": dict(settings or {}),
+        }
+        env.installations.append(record)
+        self._log(env, f"marketplace app [{app['app_id']}] installed")
+        return OK, {
+            "successText": f"Application [{app['name']}] has been "
+                           f"successfully installed",
+            "response": {"domain": env.domain,
+                         "appUniqueName": record["appUniqueName"],
+                         "responses": []},
+        }
+
+    def installation_getlist(self, session: Optional[str],
+                             env_name: Optional[str] = None):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        rows = [dict(r) for r in env.installations if r.get("appUniqueName")]
+        return OK, {"installations": rows}
+
+    def installation_uninstall(self, session: Optional[str],
+                               app_unique_name: Optional[str] = None,
+                               env_name: Optional[str] = None):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        if not app_unique_name:
+            # Live exact error (verified).
+            return INVALID_PARAMETER, {
+                "error": "invalid parameter [appUniqueName] for method "
+                         "[Uninstall] in service [InstallationService]"
+            }
+        self.advance_all()
+        targets = ([self.envs[env_name]] if env_name in self.envs
+                   else list(self.envs.values()))
+        for env in targets:
+            for rec in list(env.installations):
+                if (rec.get("appUniqueName") == app_unique_name
+                        or str(rec.get("id")) == str(app_unique_name)):
+                    env.installations.remove(rec)
+                    self._log(env, f"marketplace app [{rec.get('app_id')}] "
+                                   f"uninstalled")
+                    return OK, {"appUniqueName": app_unique_name,
+                                "uninstalled": rec.get("name")}
+        # Live exact shape: 11033 "application is not installed!".
+        return APP_NOT_INSTALLED, {"error": "application is not installed!"}
 
     def gettemplates(self, session: Optional[str],
                      node_group: Optional[str] = None):

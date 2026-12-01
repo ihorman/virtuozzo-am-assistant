@@ -92,10 +92,28 @@ class MalformedResponseError(JelasticError):
 
 
 class RedirectBlockedError(JelasticError):
-    """The platform answered with a redirect — refused.
+    """The platform answered with a redirect; refused (token pinning).
 
     Redirects are never followed: the session token must not leave the
-    pinned platform origin (docs/SECURITY.md T2)."""
+    pinned platform origin (docs/SECURITY.md T2).
+    """
+
+
+class MarketplaceAppNotFoundError(JelasticError):
+    """The marketplace package id/app_id does not exist (live 11000)."""
+
+
+class NotInstalledError(JelasticError):
+    """No such installed marketplace package (live 11033)."""
+
+
+class MethodNotAvailableError(JelasticError):
+    """The platform has no such API script (live 1702, e.g. the
+    InstallationService lister on VHC 8.15.1)."""
+
+
+class AccessDeniedError(JelasticError):
+    """The session has no rights for this operation (live 705)."""
 
 
 class OperationTimeout(Exception):
@@ -127,13 +145,17 @@ RESULT_CODE_MAP: dict[int, type] = {
     501: SessionExpiredError,
     701: AuthFailedError,
     702: SessionExpiredError,
+    705: AccessDeniedError,
     724: InvalidParameterError,
+    1702: MethodNotAvailableError,
     2212: DeleteInProgressError,
     2314: DomainUnavailableError,
     4099: OperationFailedError,
     4109: OperationFailedError,
     4132: JpsTimeoutError,
+    11000: MarketplaceAppNotFoundError,
     11001: ManifestError,
+    11033: NotInstalledError,
     2024: EnvironmentNotFoundError,
     2025: NodeNotFoundError,
     2026: InvalidParameterError,
@@ -249,7 +271,8 @@ class JelasticClient:
                 ncode = node.get("result")
                 message = (node.get("error") or node.get("errorText")
                            or "platform error")
-                exc_cls = RESULT_CODE_MAP.get(ncode, JelasticError)
+                exc_cls = (RESULT_CODE_MAP.get(ncode, JelasticError)
+                           if isinstance(ncode, int) else JelasticError)
                 if "invalid parameter" in str(message).lower():
                     exc_cls = InvalidParameterError
                 raise exc_cls(ncode, message, node)
@@ -457,14 +480,164 @@ class JelasticClient:
 
     # -- catalogs / quotas / SSL (deploy wizard awareness) -------------------
 
-    async def marketplace_categories(self) -> list:
-        body = await self._request("marketplace/app/rest/getcategories")
-        return body.get("categories", [])
+    # -- marketplace (live VHC 8.15.1 wire, see docs/live-api-notes.md) ------
 
-    async def marketplace_apps(self, category: Optional[int] = None) -> list:
+    @staticmethod
+    def normalize_mp_app(app: dict) -> dict:
+        """One marketplace app row -> the compact tool shape.
+
+        Live getlist rows carry ``shortDescription`` as a string; getappinfo
+        wraps it as ``{"text": ...}`` - normalize both. Older catalogs use
+        ``description`` and a numeric ``category``.
+        """
+        description = app.get("shortDescription") or app.get("description") \
+            or ""
+        if isinstance(description, dict):
+            description = description.get("text") or ""
+        categories = app.get("categories") or []
+        if isinstance(categories, (str, int)):
+            categories = [categories]
+        return {
+            "id": app.get("id"),
+            "app_id": app.get("app_id") or app.get("appId") or "",
+            "name": app.get("name") or "",
+            "description": description,
+            "categories": [str(c) for c in categories],
+            "logo": app.get("logo") or "",
+            "is_installed": bool(app.get("isInstalled")),
+            "type": app.get("jpsType") or app.get("type") or "install",
+        }
+
+    async def marketplace_categories(self) -> list:
+        """Catalog categories. Live VHC returns them as ``objects``
+        (``{name: 'apps/clusters', index, title: {en: ...}}``); older
+        platforms return ``categories``. Both are normalized to
+        ``{name, title, index}``."""
+        body = await self._request("marketplace/app/rest/getcategories")
+        raw = body.get("objects") or body.get("categories") or []
+        out = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            title = item.get("title") or item.get("name") or ""
+            if isinstance(title, dict):
+                title = title.get("en") or next(iter(title.values()), "")
+            out.append({"name": item.get("name") or str(title),
+                        "title": title, "index": item.get("index")})
+        return out
+
+    async def marketplace_apps(self, *, search: Optional[str] = None,
+                               category: Optional[str] = None) -> list:
+        """Marketplace catalog (``getlist``) as compact rows.
+
+        Live VHC IGNORES the server-side ``search``/``category`` parameters
+        (verified: even nonsense searches return the full 82-app catalog),
+        so matching happens here - deterministic on every platform.
+        """
         body = await self._request("marketplace/app/rest/getlist",
-                                   params={"category": category})
-        return body.get("apps", [])
+                                   params={"search": search,
+                                           "category": category})
+        rows = [self.normalize_mp_app(a) for a in body.get("apps", [])
+                if isinstance(a, dict)]
+        tokens = [t for t in re.split(r"\s+", (search or "").lower()) if t]
+        if tokens:
+            def matches(row: dict) -> bool:
+                haystack = " ".join([
+                    row["name"], row["app_id"], row["description"],
+                    " ".join(row["categories"])]).lower()
+                return all(t in haystack for t in tokens)
+            rows = [r for r in rows if matches(r)]
+        if category is not None and not isinstance(category, bool):
+            cat = str(category).lower()
+            rows = [r for r in rows
+                    if any(cat in str(c).lower() for c in r["categories"])
+                    or str(r.get("id")) == cat]
+        return rows
+
+    async def resolve_marketplace_app(self, app) -> str:
+        """Accept the numeric catalog id OR the ``app_id`` string and return
+        the ``app_id`` string - live getappinfo/install look packages up by
+        the app_id STRING only (``id=103`` answers 11000 "Application [103]
+        not found")."""
+        text = str(app).strip()
+        if not text:
+            raise InvalidParameterError(None, "empty marketplace app id")
+        if text.isdigit():
+            for row in await self.marketplace_apps():
+                if str(row.get("id")) == text and row.get("app_id"):
+                    return row["app_id"]
+            raise MarketplaceAppNotFoundError(
+                None, f"marketplace app [{text}] not found", {})
+        return text
+
+    async def marketplace_app_info(self, app) -> dict:
+        """Package detail incl. the JPS manifest with its ``settings``
+        (install questions). The live form is ``getappinfo?id=<app_id>``
+        (discovered on VHC 8.15.1: the parameter is ``id``, not ``app``,
+        and the lookup key is the app_id string)."""
+        app_id = await self.resolve_marketplace_app(app)
+        return await self._request(
+            "marketplace/app/rest/getappinfo",
+            params={"id": app_id, "app": app_id})
+
+    async def marketplace_addons(self, app) -> list:
+        """Add-on packages offered for a marketplace package
+        (``getaddonlist``)."""
+        app_id = await self.resolve_marketplace_app(app)
+        body = await self._request("marketplace/app/rest/getaddonlist",
+                                   params={"app": app_id, "id": app_id})
+        return (body.get("addons") or body.get("apps")
+                or body.get("objects") or [])
+
+    async def marketplace_install(self, app, env_name: str, *,
+                                  settings: Optional[Any] = None) -> dict:
+        """Install a marketplace package (MUTATING, confirm-gated at the
+        tool layer). Live form: POST ``install`` with ``id=<app_id>``,
+        ``envName`` and ``settings`` as a JSON string. The package creates
+        the environment (WordPress-style installs)."""
+        app_id = await self.resolve_marketplace_app(app)
+        form: dict = {"id": app_id, "app": app_id, "envName": env_name}
+        if settings is not None:
+            form["settings"] = (settings if isinstance(settings, str)
+                                else json.dumps(settings))
+        return await self._request("marketplace/app/rest/install",
+                                   json_body=form)
+
+    async def marketplace_installed(self, env_name: str) -> dict:
+        """Installed marketplace packages of an environment.
+
+        Live VHC 8.15.1 has NO installation lister (``installation/rest/
+        getlist`` answers 1702 "script = api.installation.GetList not
+        found"), so fall back to the catalog's per-app ``isInstalled``
+        flag. The response says which source produced the rows.
+        """
+        try:
+            body = await self._request(
+                "marketplace/installation/rest/getlist",
+                params={"envName": env_name})
+            rows = (body.get("installations") or body.get("apps")
+                    or body.get("objects") or [])
+            return {"env_name": env_name, "source": "installation_list",
+                    "installations": rows}
+        except (MethodNotAvailableError, MalformedResponseError):
+            rows = [r for r in await self.marketplace_apps()
+                    if r.get("is_installed")]
+            return {"env_name": env_name, "source": "catalog_isinstalled",
+                    "installations": rows,
+                    "note": ("the platform has no installation lister; rows "
+                             "are account-level installed packages and env "
+                             "scoping is best-effort")}
+
+    async def marketplace_uninstall(self, env_name: str, install_id) -> dict:
+        """Uninstall an installed marketplace package (MUTATING,
+        confirm-gated at the tool layer). Live form: ``installation/rest/
+        uninstall`` keyed by ``appUniqueName`` (``id``/``envName`` are
+        ignored extras kept for classic platforms)."""
+        key = str(install_id).strip()
+        return await self._request(
+            "marketplace/installation/rest/uninstall",
+            json_body={"appUniqueName": key, "id": key,
+                       "envName": env_name})
 
     async def list_templates(self, node_group: Optional[str] = None) -> list:
         body = await self._request("environment/control/rest/gettemplates",

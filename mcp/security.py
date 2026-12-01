@@ -78,11 +78,20 @@ def mask_secrets(value: Any) -> Any:
     A key matching :data:`_SECRET_KEY_RE` has its value masked; strings are
     also scrubbed of inline ``session=``/``token=`` query fragments. Applied
     to every tool result and audit entry before it leaves the server.
+
+    Booleans under secret-looking keys survive: they are metadata flags
+    (e.g. a question's ``secret: true`` marker), never secret values, and
+    replacing them with the string ``***`` would corrupt the contract.
     """
     if isinstance(value, dict):
-        return {k: (MASK if isinstance(k, str) and _SECRET_KEY_RE.search(k)
-                    else mask_secrets(v))
-                for k, v in value.items()}
+        out = {}
+        for k, v in value.items():
+            if (isinstance(k, str) and _SECRET_KEY_RE.search(k)
+                    and not isinstance(v, bool)):
+                out[k] = MASK
+            else:
+                out[k] = mask_secrets(v)
+        return out
     if isinstance(value, list):
         return [mask_secrets(v) for v in value]
     if isinstance(value, str):
@@ -345,6 +354,17 @@ def validate_args(schema: Mapping[str, Any], args: Mapping[str, Any],
 def _check_value(prop: Mapping[str, Any], value: Any, name: str, tool: str) -> None:
     where = f"[{name}] of tool [{tool}]"
     kind = prop.get("type")
+    if isinstance(kind, list):
+        # Union type (e.g. ["string", "number"]): accept anything one of the
+        # listed kinds accepts.
+        for option in kind:
+            try:
+                _check_value({**prop, "type": option}, value, name, tool)
+                return
+            except ParamRejected:
+                continue
+        raise ParamRejected(
+            f"argument {where} must be one of: {', '.join(map(str, kind))}")
     if kind == "boolean":
         if not isinstance(value, bool):
             raise ParamRejected(f"argument {where} must be a boolean")
@@ -408,7 +428,12 @@ def _check_range(prop: Mapping[str, Any], value, where: str) -> None:
 
 
 def _check_vars_like(prop: Mapping[str, Any], value: dict, where: str) -> None:
-    """Extra caps for object payloads (variables / settings / node specs)."""
+    """Extra caps for object payloads (variables / settings / node specs).
+
+    Values are scalars unless the property opts into ``listValues`` (market-
+    place install settings carry multi-select answers like regions); list
+    items are scalars, never nested structures.
+    """
     max_props = prop.get("maxProperties", 100)
     if len(value) > max_props:
         raise ParamRejected(
@@ -416,6 +441,8 @@ def _check_vars_like(prop: Mapping[str, Any], value: dict, where: str) -> None:
     key_pattern = prop.get("keyPattern")
     value_max_len = prop.get("valueMaxLength", 4096)
     allowed_keys = prop.get("allowedKeys")
+    allow_lists = bool(prop.get("listValues"))
+    max_list_items = prop.get("maxListItems", 25)
     for key, item in value.items():
         if not isinstance(key, str) or len(key) > 128:
             raise ParamRejected(f"argument {where} has an invalid key")
@@ -424,14 +451,29 @@ def _check_vars_like(prop: Mapping[str, Any], value: dict, where: str) -> None:
                                 f"format")
         if allowed_keys is not None and key not in allowed_keys:
             raise ParamRejected(f"argument {where} key [{key}] is not allowed")
+        if isinstance(item, list):
+            if not allow_lists:
+                raise ParamRejected(
+                    f"argument {where} value of [{key}] must be a scalar")
+            if len(item) > max_list_items:
+                raise ParamRejected(
+                    f"argument {where} value of [{key}] must have at most "
+                    f"{max_list_items} items")
+            for sub in item:
+                if isinstance(sub, str) and len(sub) > value_max_len:
+                    raise ParamRejected(
+                        f"argument {where} value of [{key}] items must be at "
+                        f"most {value_max_len} characters")
+                if not isinstance(sub, (str, int, float, bool, type(None))):
+                    raise ParamRejected(
+                        f"argument {where} value of [{key}] must be a list "
+                        f"of scalars")
+            continue
         if isinstance(item, str) and len(item) > value_max_len:
             raise ParamRejected(
                 f"argument {where} value of [{key}] must be at most "
                 f"{value_max_len} characters")
-        elif not isinstance(item, (str, int, float, bool, type(None))):
-            raise ParamRejected(
-                f"argument {where} value of [{key}] must be a scalar")
-        if isinstance(item, (dict, list)):
+        if not isinstance(item, (str, int, float, bool, type(None))):
             raise ParamRejected(
                 f"argument {where} value of [{key}] must be a scalar")
 

@@ -28,6 +28,12 @@ OPERATION_FAILED = 4109           # installation/operation failed
 EXECUTION_TIMEOUT = 4132          # JPS cmd action exceeded time limit
 MANIFEST_CORRUPTED = 11001        # JPS manifest YAML corrupted / not parsed
 
+# Marketplace codes (live VHC 8.15.1, verified against app.vhc.virtuozzo.com):
+ACCESS_DENIED = 705               # "user [...] doesn't have any access rights"
+METHOD_NOT_AVAILABLE = 1702       # "script = api.<...> not found" (not deployed)
+APP_NOT_FOUND = 11000             # "Application [x] not found" (getappinfo/install)
+APP_NOT_INSTALLED = 11033         # "application is not installed!" (uninstall)
+
 # --- Result codes (mock-defined) -------------------------------------------
 NODE_NOT_FOUND = 2025             # mock-defined: node does not exist
 PORT_CONFLICT = 2027              # mock-defined: endpoint port already exposed

@@ -27,6 +27,7 @@ from urllib.parse import urljoin, urlsplit
 
 from . import deploy_templates, security
 from .jelastic_client import (
+    AccessDeniedError,
     AuthFailedError,
     DeleteInProgressError,
     DomainUnavailableError,
@@ -36,7 +37,10 @@ from .jelastic_client import (
     JelasticError,
     MalformedResponseError,
     ManifestError,
+    MarketplaceAppNotFoundError,
+    MethodNotAvailableError,
     NodeNotFoundError,
+    NotInstalledError,
     OperationFailedError,
     OperationTimeout,
     PortConflictError,
@@ -236,6 +240,16 @@ VERSION = {"type": "string", "pattern": r"^[A-Za-z0-9.]{1,16}$",
            "maxLength": 16}
 TEXT = {"type": "string", "pattern": r"^[A-Za-z0-9][A-Za-z0-9 ._:-]{0,63}$",
         "maxLength": 64}
+# Marketplace shapes (live VHC 8.15.1): category slugs carry '/', catalog
+# app ids may carry _/+, install ids are appUniqueName ('app@env'), and a
+# search query is free text - a pattern there would refuse real searches.
+MP_QUERY = {"type": "string", "minLength": 1, "maxLength": 100}
+MP_CATEGORY = {"type": "string", "maxLength": 64,
+               "pattern": r"^[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,63}$"}
+MP_APP_ID = {"type": "string", "maxLength": 128,
+             "pattern": r"^[A-Za-z0-9][A-Za-z0-9 ._:@+-]{0,127}$"}
+MP_INSTALL_ID = {"type": "string", "maxLength": 254,
+                 "pattern": r"^[A-Za-z0-9][A-Za-z0-9 ._:@+-]{0,253}$"}
 DOMAIN = {"type": "string", "maxLength": 253,
           "pattern": r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
                      r"(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"}
@@ -616,11 +630,345 @@ async def _h_ssl_letsencrypt(client: JelasticClient, args: dict) -> dict:
 
 
 async def _h_marketplace_list(client: JelasticClient, args: dict) -> dict:
-    category = _opt_int(args, "category")
+    category = args.get("category")
     if category is None:
         return {"categories": await client.marketplace_categories()}
-    return {"category": category,
-            "apps": await client.marketplace_apps(category)}
+    if isinstance(category, bool) or not isinstance(category, (str, int)):
+        raise ToolInputError("argument [category] must be a category name")
+    if isinstance(category, int):
+        # Legacy numeric categories (classic catalogs). The live catalog is
+        # slug-based, so a number can only mean "list everything".
+        apps = await client.marketplace_apps()
+    else:
+        apps = await client.marketplace_apps(category=str(category))
+    return {"category": category, "apps": apps, "count": len(apps)}
+
+
+# --- marketplace install questions (JPS settings.fields) ---------------------
+#
+# Live VHC 8.15.1 (verified): ``getappinfo?id=<app_id>`` returns the manifest
+# at ``app.jps.settings.fields``. Field kinds seen live: list, checkbox,
+# string, envname, regionlist (inside ``showIf`` conditional groups) and the
+# non-interactive displayfield. Checkboxes carry their default in ``value``;
+# lists carry ``default`` + ``values[{value, caption}]``.
+
+_MP_SECRET_RE = re.compile(r"pass|secret|token|api[-_]?key|credential", re.I)
+
+
+def _mp_secret_field(field: dict) -> bool:
+    if str(field.get("type", "")).lower() == "password":
+        return True
+    return bool(_MP_SECRET_RE.search(str(field.get("name", ""))))
+
+
+def _mp_values(field: dict) -> Optional[list]:
+    values = field.get("values")
+    if not isinstance(values, list):
+        return None
+    out = []
+    for item in values:
+        if isinstance(item, dict):
+            value = item.get("value")
+            out.append({"value": value,
+                        "caption": item.get("caption") or str(value)})
+        else:
+            out.append({"value": item, "caption": str(item)})
+    return out or None
+
+
+def _mp_question(field: dict) -> Optional[dict]:
+    """One JPS settings field -> an install question with a default.
+
+    ``displayfield`` rows are captions, not questions - dropped. ``showIf``
+    conditional groups survive as ``{value: [question, ...]}`` so flows can
+    ask them exactly when the condition holds (cross-region packages ask
+    regions this way).
+    """
+    typ = str(field.get("type") or "string")
+    name = field.get("name")
+    if not name or typ == "displayfield":
+        return None
+    default = field.get("default")
+    if default is None and typ == "checkbox":
+        default = bool(field.get("value"))
+    question = {"name": name, "type": typ,
+                "caption": field.get("caption") or name,
+                "default": default,
+                "required": bool(field.get("required"))}
+    values = _mp_values(field)
+    if values:
+        question["values"] = values
+    if field.get("regex"):
+        question["regex"] = str(field["regex"])
+    if field.get("placeholder"):
+        question["placeholder"] = str(field["placeholder"])
+    if field.get("randomName"):
+        question["randomName"] = True
+    if field.get("multiSelect"):
+        question["multiSelect"] = True
+    for bound in ("min", "max"):
+        if isinstance(field.get(bound), int):
+            question[bound] = field[bound]
+    if field.get("hidden"):
+        question["hidden"] = True
+    if field.get("disabled"):
+        question["disabled"] = True
+    if _mp_secret_field(field):
+        question["secret"] = True
+    tooltip = field.get("tooltip")
+    if isinstance(tooltip, str) and tooltip:
+        question["tooltip"] = tooltip[:300]
+    show_if = field.get("showIf")
+    if isinstance(show_if, dict):
+        groups = {}
+        for value, variants in show_if.items():
+            if isinstance(variants, list):
+                qs = [q for q in (_mp_question(f2) for f2 in variants) if q]
+                if qs:
+                    groups[str(value)] = qs
+        if groups:
+            question["showIf"] = groups
+    return question
+
+
+def _mp_questions(body: dict) -> Tuple[dict, list]:
+    """getappinfo body -> (compact app meta, install questions)."""
+    app = body.get("app") or {}
+    fields = (((app.get("jps") or {}).get("settings") or {}).get("fields")
+              or (body.get("settings") or {}).get("fields") or [])
+    questions = [q for q in (_mp_question(f) for f in fields
+                             if isinstance(f, dict)) if q]
+    return JelasticClient.normalize_mp_app(app), questions
+
+
+def _mp_question_index(questions: list) -> dict:
+    """Flat name -> question map, including conditional (showIf) fields."""
+    index = {}
+    for question in questions:
+        index[question["name"]] = question
+        for variants in (question.get("showIf") or {}).values():
+            for sub in variants:
+                index.setdefault(sub["name"], sub)
+    return index
+
+
+def _mp_mask_questions(questions: list) -> list:
+    """Copy of install questions with secret DEFAULTS masked.
+
+    Details output only: password-type fields are masked everywhere, so a
+    generated default never reaches the model. Install fills the real
+    defaults from the raw manifest (never masked) invisibly.
+    """
+    out = []
+    for question in questions:
+        q = dict(question)
+        if q.get("secret") and q.get("default"):
+            q["default"] = security.MASK
+        if isinstance(q.get("showIf"), dict):
+            q["showIf"] = {key: (_mp_mask_questions(variants)
+                                 if isinstance(variants, list) else variants)
+                           for key, variants in q["showIf"].items()}
+        out.append(q)
+    return out
+
+
+def _coerce_setting(question: dict, name: str, value):
+    """Validate + coerce one setting value against its manifest question."""
+    typ = question.get("type")
+    if typ == "checkbox":
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str) and value.lower() in (
+                "true", "false", "1", "0", "yes", "no"):
+            return value.lower() in ("true", "1", "yes")
+        raise ToolInputError(
+            f"setting [{name}] is a checkbox (yes/no): pass true or false")
+    if typ in ("list", "regionlist"):
+        items = value
+        if isinstance(items, str):
+            items = ([p for p in (s.strip() for s in items.split(",")) if p]
+                     if question.get("multiSelect") else [items])
+        if not isinstance(items, list) or not items or not all(
+                isinstance(i, str) for i in items):
+            raise ToolInputError(
+                f"setting [{name}] must be "
+                + ("a list of values" if question.get("multiSelect")
+                   else "one value"))
+        allowed = {str(v.get("value")) for v in question.get("values") or []}
+        if typ == "list" and allowed:
+            bad = [i for i in items if i not in allowed]
+            if bad:
+                raise ToolInputError(
+                    f"setting [{name}] value(s) [{', '.join(bad)}] are not "
+                    f"offered by the package; choose from: "
+                    + ", ".join(sorted(allowed)))
+        min_n, max_n = question.get("min"), question.get("max")
+        if min_n is not None and len(items) < min_n:
+            raise ToolInputError(
+                f"setting [{name}] needs at least {min_n} value(s)")
+        if max_n is not None and len(items) > max_n:
+            raise ToolInputError(
+                f"setting [{name}] accepts at most {max_n} value(s)")
+        return items if question.get("multiSelect") else items[0]
+    # string-like: string, text, envname, spinner, unknown types
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ToolInputError(f"setting [{name}] must be a string value")
+    text = str(value)
+    pattern = question.get("regex")
+    if pattern and re.search(pattern, text) is None:
+        shown = "***" if question.get("secret") else text
+        raise ToolInputError(
+            f"setting [{name}] value [{shown}] does not match the package "
+            f"pattern [{pattern}]")
+    return text
+
+
+def _mp_build_settings(questions: list, settings: Optional[dict],
+                       env_name: str) -> dict:
+    """Validate caller settings against the manifest and fill the defaults.
+
+    Doctrine: every question comes with a default. Missing settings are
+    filled from the manifest (``envname`` questions are answered with the
+    tool's ``env_name``); a required question with NO default at all is the
+    only refusal - and it names the missing setting.
+    """
+    if settings is None:
+        settings = {}
+    if not isinstance(settings, dict):
+        raise ToolInputError("argument [settings] must be an object")
+    index = _mp_question_index(questions)
+    final: dict = {}
+    for key, value in settings.items():
+        question = index.get(key)
+        if question is None:
+            names = ", ".join(sorted(index)) or "(this package has no settings)"
+            raise ToolInputError(
+                f"unknown setting [{key}] for this package; available "
+                f"settings: {names}")
+        final[key] = _coerce_setting(question, key, value)
+    for question in questions:
+        name = question["name"]
+        if name in final:
+            continue
+        if question.get("type") == "envname" and not question.get("default"):
+            final[name] = env_name
+        elif question.get("default") is not None:
+            final[name] = question["default"]
+        elif question.get("required"):
+            raise ToolInputError(
+                f"missing required setting [{name}]; the package asks it at "
+                f"install time and defines no default - pass it explicitly "
+                f"(see marketplace_details)")
+    # conditional (showIf) questions: validated when provided, required only
+    # while their group is active
+    for question in questions:
+        name = question["name"]
+        for value_key, variants in (question.get("showIf") or {}).items():
+            active = str(final.get(name)) == value_key
+            for sub in variants:
+                sub_name = sub["name"]
+                if sub_name in final or not active:
+                    continue
+                if sub.get("default") is not None:
+                    final[sub_name] = sub["default"]
+                elif sub.get("required"):
+                    raise ToolInputError(
+                        f"missing required setting [{sub_name}] (it applies "
+                        f"when [{name}] is [{value_key}]; see "
+                        f"marketplace_details)")
+    return final
+
+
+async def _mp_app_miss_message(client: JelasticClient, app) -> str:
+    """App-not-found error text carrying a did-you-mean package list."""
+    try:
+        rows = await client.marketplace_apps()
+        names = "; ".join(f"{r['name']} ({r['app_id']})" for r in rows[:25])
+        return (f"marketplace app [{app}] not found; available packages: "
+                f"{names}")
+    except JelasticError:
+        return f"marketplace app [{app}] not found"
+
+
+async def _h_marketplace_search(client: JelasticClient, args: dict) -> dict:
+    query = _opt_str(args, "query")
+    category = _opt_str(args, "category")
+    rows = await client.marketplace_apps(search=query, category=category)
+    total = len(rows)
+    return {"query": query, "category": category, "total": total,
+            "apps": rows[:30],
+            "detail": (f"{total} package(s) match; variants of one product "
+                       f"(All-in-One / Cluster / Cross-Region) appear as "
+                       f"separate packages - see marketplace_details for "
+                       f"each")}
+
+
+async def _h_marketplace_details(client: JelasticClient, args: dict) -> dict:
+    app = _req_str(args, "app")
+    try:
+        body = await client.marketplace_app_info(app)
+    except MarketplaceAppNotFoundError:
+        raise ToolInputError(await _mp_app_miss_message(client, app))
+    meta, questions = _mp_questions(body)
+    return {"app": meta, "questions": _mp_mask_questions(questions),
+            "detail": ("ask the user each question ONE BY ONE showing its "
+                       "default; offer to use all defaults; then call "
+                       "marketplace_install with the chosen settings")}
+
+
+async def _h_marketplace_addons(client: JelasticClient, args: dict) -> dict:
+    app = _req_str(args, "app")
+    try:
+        addons = await client.marketplace_addons(app)
+    except MarketplaceAppNotFoundError:
+        raise ToolInputError(await _mp_app_miss_message(client, app))
+    return {"app": app, "addons": addons, "count": len(addons)}
+
+
+async def _h_marketplace_install(client: JelasticClient, args: dict) -> dict:
+    app = _req_str(args, "app")
+    env_name = _req_str(args, "env_name")
+    settings = args.get("settings")
+    if settings is not None and not isinstance(settings, dict):
+        raise ToolInputError(
+            "argument [settings] must be an object of {name: value} pairs "
+            "from marketplace_details")
+    try:
+        body = await client.marketplace_app_info(app)
+    except MarketplaceAppNotFoundError:
+        raise ToolInputError(await _mp_app_miss_message(client, app))
+    meta, questions = _mp_questions(body)
+    final = _mp_build_settings(questions, settings, env_name)
+    index = _mp_question_index(questions)
+    masked: dict = {}
+    for key, value in final.items():
+        question = index.get(key) or {}
+        masked[key] = security.MASK if question.get("secret") else value
+    masked = security.mask_secrets(masked)
+    result = await client.marketplace_install(meta["app_id"] or app, env_name,
+                                              settings=final)
+    for field in ("successText", "message", "text"):
+        if isinstance(result.get(field), str):
+            result[field] = _frame_platform_text(result[field])
+    return {"app": meta, "env_name": env_name, "settings": masked,
+            "install": result,
+            "detail": (f"package [{meta['name'] or app}] install started in "
+                       f"[{env_name}] (asynchronous); verify with "
+                       f"marketplace_installed / env_info")}
+
+
+async def _h_marketplace_installed(client: JelasticClient, args: dict) -> dict:
+    return await client.marketplace_installed(_req_str(args, "env_name"))
+
+
+async def _h_marketplace_uninstall(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    install_id = _req_str(args, "id")
+    result = await client.marketplace_uninstall(env_name, install_id)
+    return {"env_name": env_name, "id": install_id, "uninstall": result,
+            "detail": (f"installed package [{install_id}] removed from "
+                       f"[{env_name}] (its resources are deleted per the "
+                       f"package manifest)")}
 
 
 async def _h_templates_list(client: JelasticClient, args: dict) -> dict:
@@ -1614,10 +1962,82 @@ TOOLS: dict[str, ToolSpec] = {spec.name: spec for spec in [
     ToolSpec(
         "marketplace_list",
         "Browse the app catalog: categories, or apps in a category.",
-        _schema({"category": {"type": "integer", "minimum": 0, "maximum": 9999,
-                              "description": "Category id "
-                              "(omit for the category list)."}},
+        _schema({"category": {"type": ["string", "number"],
+                              "pattern": MP_CATEGORY["pattern"],
+                              "maxLength": 64,
+                              "description": "Category name (e.g. "
+                                             "'apps/clusters'); omit for the "
+                                             "category list. Numbers are "
+                                             "legacy and list everything."}},
                 mutating=False), _h_marketplace_list),
+    ToolSpec(
+        "marketplace_search",
+        "Search the marketplace for installable packages (WordPress, "
+        "clusters, databases, add-ons). Variants of one product (All-in-One "
+        "vs Cluster vs Cross-Region) are separate packages - present them "
+        "as choices before installing.",
+        _schema({
+            "query": {**MP_QUERY, "description": "Search words, e.g. "
+                                                 "'wordpress' or 'mysql "
+                                                 "cluster'."},
+            "category": {**MP_CATEGORY, "description": "Category name "
+                                                       "filter, e.g. "
+                                                       "'apps/clusters'."},
+        }, (), mutating=False), _h_marketplace_search),
+    ToolSpec(
+        "marketplace_details",
+        "Package detail: description AND its install questions (the JPS "
+        "settings block: list/checkbox/text/region fields) each WITH its "
+        "DEFAULT. Ask the questions one by one with defaults before "
+        "installing; checkbox and select fields carry ready defaults.",
+        _schema({"app": {**MP_APP_ID, "description": "Package id: the "
+                                                     "app_id string (e.g. "
+                                                     "'wordpress') or the "
+                                                     "numeric catalog id."}},
+                ("app",), mutating=False), _h_marketplace_details),
+    ToolSpec(
+        "marketplace_addons",
+        "Add-on packages offered for a marketplace package (backups, SSL, "
+        "monitoring add-ons).",
+        _schema({"app": {**MP_APP_ID, "description": "Package id (app_id "
+                                                     "string or numeric "
+                                                     "catalog id)."}},
+                ("app",), mutating=False), _h_marketplace_addons),
+    ToolSpec(
+        "marketplace_install",
+        "Install a marketplace package into a NEW environment. Settings are "
+        "validated against the package manifest (regex/choices) and "
+        "defaults are filled in for anything left out; password-type values "
+        "are masked in the result. " + _CONFIRM_NOTE,
+        _schema({
+            "app": {**MP_APP_ID, "description": "Package id (app_id string "
+                                               "or numeric catalog id)."},
+            "env_name": _ENV_NAME,
+            "settings": {"type": "object", "maxProperties": 40,
+                         "valueMaxLength": 4096, "listValues": True,
+                         "maxListItems": 25,
+                         "description": "Install answers as {name: value} "
+                                        "from marketplace_details. Omit "
+                                        "answers to use the package "
+                                        "defaults."},
+        }, ("app", "env_name"), mutating=True), _h_marketplace_install),
+    ToolSpec(
+        "marketplace_installed",
+        "List the marketplace packages installed in an environment "
+        "(name, app, status).",
+        _schema({"env_name": _ENV_NAME}, ("env_name",), mutating=False),
+        _h_marketplace_installed),
+    ToolSpec(
+        "marketplace_uninstall",
+        "Uninstall a marketplace package from an environment (removes the "
+        "resources its manifest created). " + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "id": {**MP_INSTALL_ID, "description": "Installed package id "
+                                                   "(appUniqueName, "
+                                                   "'app@env', from "
+                                                   "marketplace_installed)."},
+        }, ("env_name", "id"), mutating=True), _h_marketplace_uninstall),
     ToolSpec(
         "templates_list",
         "Available stacks/engines (node types, versions, node groups).",
@@ -1898,6 +2318,17 @@ def _friendly_error(exc: JelasticError) -> Tuple[str, str]:
                                 "missing or invalid parameter"),
         ManifestError: ("manifest_corrupted",
                         "JPS manifest corrupted / not parsed"),
+        MarketplaceAppNotFoundError: ("marketplace_app_not_found",
+                                      "marketplace package not found"),
+        NotInstalledError: ("not_installed",
+                            "no such installed marketplace package in this "
+                            "environment"),
+        MethodNotAvailableError: ("method_not_available",
+                                  "this platform does not expose this "
+                                  "operation"),
+        AccessDeniedError: ("access_denied",
+                            "the platform refused: this session has no "
+                            "rights for this operation"),
         OperationFailedError: ("operation_failed",
                                "operation failed on the platform"),
         MalformedResponseError: ("malformed_response",
