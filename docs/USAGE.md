@@ -24,7 +24,7 @@ permissions, from three surfaces:
 3. **Load unpacked** -> pick the `extension/` directory (or unzip the release).
 4. (Optional) Open the extension **Options** to change the assistant endpoint
    URL. The default is the hosted assistant
-   (`https://hermes.bannoe.it/am-assistant`); for offline development point it
+   (`https://office.bannoe.it/am-assistant`); for offline development point it
    at your local backend (e.g. `http://127.0.0.1:8787`).
 
 ### Use
@@ -33,6 +33,12 @@ Open the platform dashboard and sign in as usual. You get:
 
 - a floating **AI Assistant** button on dashboard pages;
 - a **side panel** chat (click the extension icon or the button);
+- a **"Your environments" strip** that appears BY ITSELF when the panel
+  opens — every environment with its status dot and a Running/Sleeping
+  badge — so you see where things stand before asking anything. It
+  refreshes when you switch environments in the dashboard, hides when you
+  are signed out, and shows a one-line muted note (never silence) if the
+  listing fails;
 - the assistant sees **which environment you are looking at** and asks before
   it acts.
 
@@ -56,7 +62,55 @@ and verifies the result (e.g. curls the deployed app) before reporting.
   type the account password once and a confirmation passphrase equal to the
   environment name (the live API requires both).
 
-## 2. Deploy anything - any language
+## 2. Deploy WordPress from the marketplace (the fast path)
+
+Say "install WordPress" — or any app the platform's marketplace ships.
+Marketplace first: the assistant never rebuilds from scratch what the
+platform already has.
+
+1. **Search** — it finds the matching packages and offers them as variant
+   chips: **All-in-One** (one complete environment), **Cluster** (scalable
+   nodes with a replicated database), **Cross-Region** (HA across regions).
+2. **The package's own install questions** — one at a time, each showing its
+   default (`(default: ...)`) with the default as the first chip. The
+   **"Use defaults for everything"** chip answers this and every remaining
+   question in one tap. Cross-Region additionally asks which regions
+   (bounded re-ask if too few or too many) and the database replication type.
+3. **Recap** — shows ONLY what differs from the defaults ("2 changed from
+   defaults", or "All install settings stay at the package defaults").
+4. **Confirm** — nothing is installed until you approve.
+5. **Verify** — the assistant checks the installation is recorded and the
+   environment comes up, then reports with an **Installation complete** card
+   (package, environment, app URL) with **Open app** / **Open dashboard**
+   buttons.
+6. **Follow-ups** — add-ons, your own domain, scaling, or a security
+   review; just ask.
+
+If the marketplace does not have the app, the assistant says so and offers
+**"Deploy it myself from source"** — the next section covers that path.
+
+## 3. Deploy anything else - any language
+
+What the marketplace does not have, the assistant deploys itself — still
+question-first: one question at a time, EVERY question with a default and
+the same **"Use defaults for everything"** fast path. A missing detail is a
+question, never an error. The wizard asks, in order:
+
+1. **Where is your application coming from?** — Git repository (default) or
+   archive URL.
+2. **What is the URL?** — the one detail with no default.
+3. **Which application stack?** — the DETECTED stack is the default chip
+   ("Rust 1.80 (detected from Cargo.toml)").
+4. **What should the new environment be called?** — default derived from
+   your source URL.
+5. **How much power should it get?** — default 8 cloudlets.
+6. **Database?** — default: none.
+7. **SSL?** — Let's Encrypt, default: on.
+8. **Domain?** — default: the built-in environment domain.
+
+The recap shows ONLY what differs from defaults; after your Confirm the
+deploy runs through the tiered table below and is verified before the
+result card.
 
 "Deploy my Rust app from https://github.com/me/my-app" just works - for ANY
 language. The assistant reads your project's manifests (package.json,
@@ -88,7 +142,7 @@ curls the app URL, then checks the app actually started - status and page
 title), and offers a one-click auto-fix when it did not. The last step is
 always the security review card.
 
-## 3. Connect your own agent via MCP (one command)
+## 4. Connect your own agent via MCP (one command)
 
 ```bash
 npx virtuozzo-am-mcp login --host https://<your-panel-host>
@@ -113,7 +167,7 @@ Same tool set in every mode: list/create/start/stop environments, deploy
 apps and marketplace JPS, add databases, scale, read logs, manage variables
 and SSL.
 
-## 4. Hosted assistant backend (self-hosting)
+## 5. Hosted assistant backend (self-hosting)
 
 Run the assistant itself on the platform (its own environment — the existing
 system stays untouched):

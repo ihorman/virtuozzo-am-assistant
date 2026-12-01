@@ -13,7 +13,7 @@ Legend: ✅ workflow exists | 🛠 tools exist, needs workflow | ❌ missing |
 | # | User scenario (docs) | Tools | Workflow | State |
 |---|---|---|---|---|
 | 1 | Create environment (4.1) | env_create | env_create wizard | ✅ |
-| 2 | Deploy app: archive/VCS/marketplace/Docker, ANY language (4.4, 4.5) | deploy_archive, deploy_jps, deploy_vcs, deploy_any, project_inspect, app_healthcheck | deploy_app wizard | ✅ |
+| 2 | Deploy app: marketplace first, then archive/VCS/Docker, ANY language (4.4, 4.5, 4.12) | marketplace_search/details/addons/install/installed, deploy_archive, deploy_vcs, deploy_any, project_inspect, app_healthcheck | `marketplace_deploy` wizard (marketplace first) with `custom_deploy` fallback | ✅ |
 | 3 | Add database (4.2) | db_add | db_add wizard | ✅ |
 | 4 | Vertical scaling (4.2) | node_scale | scale flow | ✅ |
 | 5 | Start / stop / sleep / wake (4.1) | env_start/stop/sleep | direct (asks confirm) | ✅ |
@@ -31,28 +31,45 @@ Legend: ✅ workflow exists | 🛠 tools exist, needs workflow | ❌ missing |
 | 17 | Billing / quotas / "explain my bill" (4.13) | quota_get, usage_list | usage_report flow | ✅ |
 | 18 | Logs & monitoring (4.8, 4.9) | logs_read, env_stats, op_result | used by troubleshoot | ✅ |
 | 19 | Env variables (4.8) | env_var_get/set | direct + deploy flow | ✅ |
-| 20 | Marketplace / JPS installs (4.12) | marketplace_list, deploy_jps | deploy_app wizard | ✅ |
+| 20 | Marketplace / JPS installs (4.12) | marketplace_search/details/addons/install/installed/uninstall | `marketplace_deploy` wizard (variants + the package's own questions with defaults); custom JPS manifest install pending (M4) | ✅ |
 | 21 | Security review (4.11 read-only) | security_check | security_review flow | ✅ |
 | 22 | Environment groups (4/*group*) | — | — | 🚫 niche |
 | 23 | Environment export (4.16) | — | — | 🚫 niche |
 | 24 | Account/collaboration admin (31 methods) | env_share subset only | — | 🚫 beyond env_share |
 | 25 | SSH keys / account settings | — | — | 🚫 account-level |
 
-## Coverage target for this iteration
+## Where coverage stands (after the marketplace + proactive-context waves)
 
-Rows 7-17 are ✅ (workflows in `agent/flows.py`, one FakeLLM end-to-end test
-per flow in `tests/test_flows.py`). That takes platform coverage from ~60%
-to ~95% of everyday end-user journeys.
+- Rows 7-17 are ✅ (workflows in `agent/flows.py`, one FakeLLM end-to-end
+  test per flow in `tests/test_flows.py`).
+- **Marketplace-first deploy (M2)**: `marketplace_deploy` searches the
+  marketplace BEFORE anything is built from scratch, presents the matching
+  packages as variant chips (All-in-One / Cluster / Cross-Region), asks the
+  package's OWN install questions with defaults, and installs only after a
+  diff-only recap and confirmation. What the marketplace lacks falls through
+  to `custom_deploy` — still question-first, every question with a default.
+  `topology_set` covers topology changes the same way.
+- **Proactive context (M3)**: the panel's "Your environments" strip loads
+  BY ITSELF on panel open (`GET /api/envs`) — each environment with its
+  status dot and a Running/Sleeping badge; no button, no question.
+- Together that is ~95% of everyday end-user journeys.
 
 ## Design rules for every new scenario
 
 1. One question at a time with option chips; missing info is NEVER an error.
-2. Every mutation: recap -> Confirm -> execute -> verify (observable state).
-3. Security guardrails for rows 11-12 (firewall/endpoints): plain-language
+2. Every question carries a DEFAULT and a "Use defaults for everything" fast
+   path; the recap shows ONLY what differs from defaults.
+3. Marketplace first: known apps come from the marketplace (variant chips,
+   then the package's own install questions). What the marketplace lacks the
+   agent deploys itself — still question-first, never guessed.
+4. Every mutation: recap -> Confirm -> execute -> verify (observable state).
+5. Proactive context: state the user needs (environment list, statuses) is
+   shown without being asked.
+6. Security guardrails for rows 11-12 (firewall/endpoints): plain-language
    risk note in the recap; opening public access is `danger: false` but its
    own confirmation with an explicit "this exposes PORT to the INTERNET" line;
    auto-fix may never weaken firewall state (SECURITY.md rules stand).
-4. Secrets (DB passwords, share invitations) are masked in every output.
-5. Workflows end with a success card + sensible follow-up actions.
-6. Tools stay within scope confinement: only these platform methods, SSRF
+7. Secrets (DB passwords, share invitations) are masked in every output.
+8. Workflows end with a success card + sensible follow-up actions.
+9. Tools stay within scope confinement: only these platform methods, SSRF
    guards on URLs, anchored-regex params (SECURITY.md).
