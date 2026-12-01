@@ -83,7 +83,7 @@ RULES — missing information is NEVER an error:
     protocol); 'close port' -> close_port; 'firewall' -> firewall_manage;
   'restart' -> restart (params: env_name, target: env|node, node_id).
 
-- {"action": "start_flow", "flow": "<marketplace_deploy|custom_deploy|deploy_app|env_create|db_add|scale|topology_set|troubleshoot|security_review|domain_setup|domain_unbind|clone_env|autoscale_setup|trigger_manage|schedule_task|share_env|usage_report|open_port|close_port|firewall_manage|restart>", "params": {...}}
+- {"action": "start_flow", "flow": "<marketplace_deploy|custom_deploy|deploy_app|env_create|db_add|scale|topology_set|troubleshoot|security_review|domain_setup|domain_unbind|clone_env|autoscale_setup|trigger_manage|schedule_task|share_env|usage_report|open_port|close_port|firewall_manage|restart|vcs_manage|ssl_cert_install|ssl_cert_remove|ext_ip_setup|ext_ip_swap|export_env>", "params": {...}}
   Start a guided wizard. Params pre-fill steps the user already told you
   (query, app, env_name, source: a git URL | an archive URL | marketplace|archive|jps,
   url, jps, branch, stack, db, cloudlets, ssl: true|false, engine,

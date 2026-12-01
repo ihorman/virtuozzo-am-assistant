@@ -51,6 +51,16 @@ PLAN_TOOLS = {
     "file_edit", "trigger_list", "trigger_create", "trigger_delete",
     "task_list", "task_create", "task_delete", "env_share", "env_share_list",
     "usage_list",
+    # wave 2 (docs/WORKPLAN-SCENARIOS.md A6, C2, C3, C7, D4, D5, E5, E7)
+    "vcs_projects", "vcs_update", "vcs_remove",
+    "ssl_cert_list", "ssl_cert_set", "ssl_cert_remove",
+    "ext_ip_set", "ext_ip_attach", "ext_ip_detach", "ext_ip_swap",
+    "container_env_get", "container_env_set", "container_volumes_list",
+    "container_volumes_add", "container_volumes_remove",
+    "container_config_get", "container_entrypoint_set", "container_cmd_set",
+    "env_property_get", "env_property_set", "env_property_remove",
+    "env_export", "env_getexports", "env_download",
+    "token_list", "session_list",
 }
 
 MUTATING_MINIMAL = [

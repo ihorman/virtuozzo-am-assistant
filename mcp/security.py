@@ -82,12 +82,17 @@ def mask_secrets(value: Any) -> Any:
     Booleans under secret-looking keys survive: they are metadata flags
     (e.g. a question's ``secret: true`` marker), never secret values, and
     replacing them with the string ``***`` would corrupt the contract.
+
+    Structured values (lists/dicts) under secret-looking keys are RECURSED
+    INTO, not wiped: a token/session listing is a table of metadata rows -
+    masking the whole table would hide the data the tool exists to show,
+    while recursing masks every secret-looking key inside each row.
     """
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
             if (isinstance(k, str) and _SECRET_KEY_RE.search(k)
-                    and not isinstance(v, bool)):
+                    and not isinstance(v, (bool, dict, list))):
                 out[k] = MASK
             else:
                 out[k] = mask_secrets(v)

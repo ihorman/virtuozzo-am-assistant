@@ -309,6 +309,10 @@ class Node:
     stats: dict = field(
         default_factory=lambda: {"cpu": 12.5, "ram": 34.0, "disk": 21.0}
     )
+    # Docker run config (wave 2): entrypoint, run command, volume mounts.
+    entrypoint: Optional[str] = None
+    cmd: Optional[str] = None
+    volumes: list = field(default_factory=list)
 
     def advance(self, now: float) -> None:
         if self.pending and now >= self.pending[0]:
@@ -356,6 +360,12 @@ class Env:
     triggers: list = field(default_factory=list)
     tasks: list = field(default_factory=list)
     shares: list = field(default_factory=list)
+    # Wave 2 coverage state: custom SSL certificates, external IPs,
+    # environment properties and export archives.
+    ssl_certs: list = field(default_factory=list)
+    ext_ips: dict = field(default_factory=dict)   # node_group -> [ip, ...]
+    properties: dict = field(default_factory=dict)  # name -> {value, applied}
+    exports: list = field(default_factory=list)
 
     def advance(self, now: float) -> None:
         if self.pending and now >= self.pending[0]:
@@ -417,6 +427,15 @@ class MockJelastic:
         self.envs: dict[str, Env] = {}
         self._next_node_id = 1001
         self._next_entity_id = 4001  # endpoint/rule/trigger/task ids
+        self._next_ip_octet = 10     # fake external IPs: 203.0.113.x
+        #: Account API tokens (gettokens): metadata + the token value (the
+        #: tool layer masks values; only metadata reaches the user).
+        self.tokens: list = [{
+            "id": 1, "name": "ci-token",
+            "token": "mock-api-" + secrets.token_hex(8),
+            "created": 1767225600, "expires": None,
+            "scopes": ["read", "write"], "expired": False,
+        }]
         #: Cloud Scripting console (marketplace/console/rest/readlog): where
         #: JPS install/update actions report their exact errors (A9).
         self.console: list = []
@@ -2134,3 +2153,600 @@ class MockJelastic:
                          "nodes": len(env.nodes), "cloudlets": cloudlets,
                          "hours": 24, "cost": cost})
         return OK, {"array": rows, "total": total}
+
+    # -- VCS projects: manage (environment/deployment/rest/*) ----------------
+    # One project per context (the mock keeps the addrepo registration on
+    # ``env.vcs``); getprojects/getprojectinfo/removeproject complete the
+    # A6 manage loop.
+
+    def getprojects(self, session, env_name=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        rows = []
+        if env.vcs:
+            rows.append({"context": env.vcs.get("context", "ROOT"),
+                         "url": env.vcs.get("url"),
+                         "branch": env.vcs.get("branch"),
+                         "type": "git",
+                         "addedAt": env.vcs.get("addedAt")})
+        return OK, {"array": rows}
+
+    def _vcs_project(self, env, project):
+        if not env.vcs:
+            return {}, (INVALID_PARAMETER, {
+                "error": f"no VCS project registered for [{env.name}]"})
+        if str(project) != str(env.vcs.get("context", "ROOT")):
+            return {}, (INVALID_PARAMETER, {
+                "error": f"VCS project [{project}] is not registered in "
+                         f"[{env.name}]"})
+        return dict(env.vcs), None
+
+    def getprojectinfo(self, session, env_name=None, project=None,
+                       **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        record, error = self._vcs_project(env, project or "ROOT")
+        if error:
+            return error
+        return OK, {"object": {"context": record.get("context", "ROOT"),
+                               "url": record.get("url"),
+                               "branch": record.get("branch"),
+                               "type": "git",
+                               "addedAt": record.get("addedAt")}}
+
+    def removeproject(self, session, env_name=None, project=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        record, error = self._vcs_project(env, project or "ROOT")
+        if error:
+            return error
+        env.vcs = None
+        self._log(env, f"VCS project [{project or 'ROOT'}] removed")
+        return OK, {"envName": env.name, "project": project or "ROOT"}
+
+    # -- custom SSL certificates (environment/binder/rest/*) -----------------
+    # addsslcert stores a certificate, bindsslcert binds it to an external
+    # domain (inline PEM), unbindsslcert detaches it (D4).
+
+    def getssl(self, session, env_name=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        return OK, {"object": dict(env.ssl) if env.ssl else {}}
+
+    def getsslcerts(self, session, env_name=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        return OK, {"array": [dict(c) for c in env.ssl_certs]}
+
+    def addsslcert(self, session, env_name=None, cert=None, key=None,
+                   intermediate=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        if not cert or "BEGIN" not in str(cert) or \
+                "CERTIFICATE" not in str(cert):
+            return INVALID_PARAMETER, {
+                "error": "invalid parameter [cert] for method [AddSslCert]"}
+        if not key or "BEGIN" not in str(key) or \
+                "PRIVATE KEY" not in str(key):
+            return INVALID_PARAMETER, {
+                "error": "invalid parameter [key] for method [AddSslCert]"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        row = {"id": self._new_id(), "issuer": "custom",
+               "intermediate": bool(intermediate),
+               "issuedOn": "2026-01-01", "expiresOn": "2027-01-01",
+               "extDomain": None}
+        env.ssl_certs.append(row)
+        self._log(env, f"custom SSL certificate [{row['id']}] stored")
+        return OK, {"object": dict(row)}
+
+    def bindsslcert(self, session, env_name=None, ext_domain=None, cert=None,
+                    key=None, intermediate=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        if not ext_domain or not DOMAIN_RE.match(str(ext_domain)):
+            return INVALID_PARAMETER, {
+                "error": "invalid parameter [extDomain] for method "
+                         "[BindSslCert]"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        domain = str(ext_domain)
+        if not any(d["extDomain"] == domain for d in env.ext_domains):
+            return INVALID_PARAMETER, {
+                "error": f"external domain [{domain}] is not bound to "
+                         f"[{env_name}]"}
+        if not env.ssl_certs and not (cert and key):
+            return INVALID_PARAMETER, {
+                "error": "no certificate to bind (addsslcert first or pass "
+                         "cert/key inline)"}
+        for row in env.ssl_certs:
+            row["extDomain"] = domain
+        env.ssl = {"extDomain": domain, "issuer": "custom",
+                   "status": "issued", "boundAt": self._now()}
+        self._log(env, f"custom SSL certificate bound to {domain}")
+        return OK, {"envName": env.name, "extDomain": domain,
+                    "ssl": dict(env.ssl)}
+
+    def unbindsslcert(self, session, env_name=None, ext_domain=None,
+                      **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        domain = str(ext_domain)
+        if not env.ssl or env.ssl.get("extDomain") != domain:
+            return INVALID_PARAMETER, {
+                "error": f"no custom certificate is bound to [{domain}] on "
+                         f"[{env_name}]"}
+        for row in env.ssl_certs:
+            if row.get("extDomain") == domain:
+                row["extDomain"] = None
+        env.ssl = None
+        self._log(env, f"custom SSL certificate unbound from {domain}")
+        return OK, {"envName": env.name, "extDomain": domain}
+
+    # -- external IPs (environment/binder/rest/*) ----------------------------
+
+    def _next_ip(self) -> str:
+        self._next_ip_octet += 1
+        return f"203.0.113.{self._next_ip_octet % 250 + 2}"
+
+    def _ext_ip_group(self, env, node_group):
+        groups = sorted({n.node_group for n in env.nodes})
+        if str(node_group) not in groups:
+            return [], (INVALID_PARAMETER, {
+                "error": f"node group [{node_group}] not found in "
+                         f"[{env.name}]; available node groups: "
+                         f"{', '.join(groups) or 'none'}"})
+        return env.ext_ips.setdefault(str(node_group), []), None
+
+    def attachextip(self, session, env_name=None, node_group=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        ips, error = self._ext_ip_group(env, node_group)
+        if error:
+            return error
+        ips.append(self._next_ip())
+        self._log(env, f"external IP attached to node group [{node_group}]")
+        return OK, {"envName": env.name, "nodeGroup": str(node_group),
+                    "extIPs": list(ips)}
+
+    def detachextip(self, session, env_name=None, node_group=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        ips, error = self._ext_ip_group(env, node_group)
+        if error:
+            return error
+        if not ips:
+            return INVALID_PARAMETER, {
+                "error": f"node group [{node_group}] of [{env_name}] has no "
+                         f"external IP to detach"}
+        ips.pop()
+        self._log(env, f"external IP detached from node group [{node_group}]")
+        return OK, {"envName": env.name, "nodeGroup": str(node_group),
+                    "extIPs": list(ips)}
+
+    def setextipcount(self, session, env_name=None, node_group=None,
+                      count=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        try:
+            count = int(count)
+        except (TypeError, ValueError):
+            return INVALID_PARAMETER, {
+                "error": "invalid parameter [count] for method "
+                         "[SetExtIpCount]"}
+        if count < 0:
+            return INVALID_PARAMETER, {
+                "error": "invalid parameter [count] for method "
+                         "[SetExtIpCount]"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        ips, error = self._ext_ip_group(env, node_group)
+        if error:
+            return error
+        while len(ips) < count:
+            ips.append(self._next_ip())
+        del ips[count:]
+        self._log(env, f"external IP count of node group [{node_group}] "
+                       f"set to {count}")
+        return OK, {"envName": env.name, "nodeGroup": str(node_group),
+                    "extIPs": list(ips)}
+
+    def swapextips(self, session, src_env_name=None, dst_env_name=None,
+                   **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, src = self._get_env(src_env_name)
+        if src is None:
+            return code, {"error": f"environment [{src_env_name}] not found"}
+        code, dst = self._get_env(dst_env_name)
+        if dst is None:
+            return code, {"error": f"environment [{dst_env_name}] not found"}
+        if src is dst:
+            return INVALID_PARAMETER, {
+                "error": "srcEnvName and dstEnvName must be two different "
+                         "environments"}
+        src.ext_ips, dst.ext_ips = dst.ext_ips, src.ext_ips
+        self._log(src, f"external IPs swapped with [{dst.name}]")
+        self._log(dst, f"external IPs swapped with [{src.name}]")
+        return OK, {"srcEnvName": src.name, "dstEnvName": dst.name}
+
+    # -- container run config (environment/control/rest/*) -------------------
+
+    def _container_targets(self, env, node_id=None, node_group=None):
+        if node_group:
+            nodes = [n for n in env.nodes if n.node_group == str(node_group)]
+            if not nodes:
+                return [], (INVALID_PARAMETER, {
+                    "error": f"node group [{node_group}] not found in "
+                             f"[{env.name}]"})
+            return nodes, None
+        if node_id not in (None, ""):
+            _, error = self._node_for_logs(env, node_id)
+            if error:
+                return [], error
+            return [n for n in env.nodes if str(n.id) == str(node_id)], None
+        return list(env.nodes[:1]), None
+
+    def getcontainerrunconfig(self, session, env_name=None, node_id=None,
+                              **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        nodes, error = self._container_targets(env, node_id=node_id)
+        if error:
+            return error
+        if not nodes:
+            return INVALID_PARAMETER, {"error": "no target node"}
+        node = nodes[0]
+        return OK, {"object": {
+            "nodeId": node.id, "entryPoint": node.entrypoint,
+            "cmd": node.cmd,
+            "volumes": [dict(v) for v in node.volumes],
+            "envVars": dict(env.env_vars)}}
+
+    def setcontainerentrypoint(self, session, env_name=None, node_id=None,
+                               entry_point=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        nodes, error = self._container_targets(env, node_id=node_id)
+        if error:
+            return error
+        if not nodes:
+            return INVALID_PARAMETER, {"error": "no target node"}
+        for node in nodes:
+            node.entrypoint = entry_point
+        self._log(env, f"container entrypoint set to [{entry_point}]")
+        return OK, {"object": {"entryPoint": entry_point}}
+
+    def setcontainerruncmd(self, session, env_name=None, node_id=None,
+                           cmd=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        nodes, error = self._container_targets(env, node_id=node_id)
+        if error:
+            return error
+        if not nodes:
+            return INVALID_PARAMETER, {"error": "no target node"}
+        for node in nodes:
+            node.cmd = cmd
+        self._log(env, f"container run command set to [{cmd}]")
+        return OK, {"object": {"cmd": cmd}}
+
+    def setcontainerenvvars(self, session, env_name=None, node_id=None,
+                            vars=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        if node_id not in (None, ""):
+            _, error = self._node_for_logs(env, node_id)
+            if error:
+                return error
+        if not isinstance(vars, dict) or not vars:
+            return INVALID_PARAMETER, {
+                "error": "invalid parameter [vars] for method "
+                         "[SetContainerEnvVars]"}
+        env.env_vars = {str(k): str(v) for k, v in vars.items()}
+        self._log(env, f"environment variables replaced "
+                       f"({len(env.env_vars)} keys)")
+        return OK, {"object": dict(env.env_vars)}
+
+    def _volumes(self, env, node_id=None, node_group=None):
+        nodes, error = self._container_targets(env, node_id=node_id,
+                                               node_group=node_group)
+        if error:
+            return [], error
+        rows = []
+        for node in nodes:
+            rows.extend(dict(v) for v in node.volumes)
+        return rows, None
+
+    def getcontainervolumesbyid(self, session, env_name=None, node_id=None,
+                                **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        rows, error = self._volumes(env, node_id=node_id)
+        if error:
+            return error
+        return OK, {"array": rows}
+
+    def getcontainervolumesbygroup(self, session, env_name=None,
+                                   node_group=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        rows, error = self._volumes(env, node_group=node_group)
+        if error:
+            return error
+        return OK, {"array": rows}
+
+    def _add_volume(self, env, path, read_only, node_id=None,
+                    node_group=None):
+        if not path or not str(path).startswith("/"):
+            return INVALID_PARAMETER, {
+                "error": "invalid parameter [path] for method "
+                         "[AddContainerVolume]"}
+        nodes, error = self._container_targets(env, node_id=node_id,
+                                               node_group=node_group)
+        if error:
+            return error
+        read_only = str(read_only).lower() == "true" if isinstance(
+            read_only, str) else bool(read_only)
+        for node in nodes:
+            if not any(v.get("path") == str(path) for v in node.volumes):
+                node.volumes.append({"path": str(path),
+                                     "readOnly": read_only,
+                                     "nodeId": node.id})
+        self._log(env, f"container volume [{path}] added")
+        rows, _ = self._volumes(env, node_id=node_id, node_group=node_group)
+        return OK, {"array": rows}
+
+    def addcontainervolume(self, session, env_name=None, node_id=None,
+                           path=None, read_only=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        return self._add_volume(env, path, read_only, node_id=node_id)
+
+    def addcontainervolumebygroup(self, session, env_name=None,
+                                  node_group=None, path=None, read_only=None,
+                                  **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        return self._add_volume(env, path, read_only, node_group=node_group)
+
+    def _remove_volume(self, env, path, node_id=None, node_group=None):
+        nodes, error = self._container_targets(env, node_id=node_id,
+                                               node_group=node_group)
+        if error:
+            return error
+        removed = False
+        for node in nodes:
+            before = len(node.volumes)
+            node.volumes = [v for v in node.volumes
+                            if v.get("path") != str(path)]
+            removed = removed or len(node.volumes) != before
+        if not removed:
+            return INVALID_PARAMETER, {
+                "error": f"volume [{path}] is not mounted on the target"}
+        self._log(env, f"container volume [{path}] removed")
+        rows, _ = self._volumes(env, node_id=node_id, node_group=node_group)
+        return OK, {"array": rows}
+
+    def removecontainervolume(self, session, env_name=None, node_id=None,
+                              path=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        return self._remove_volume(env, path, node_id=node_id)
+
+    def removecontainervolumebygroup(self, session, env_name=None,
+                                     node_group=None, path=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        return self._remove_volume(env, path, node_group=node_group)
+
+    # -- environment properties (environment/control/rest/*) -----------------
+
+    PROP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+    def getenvproperty(self, session, env_name=None, name=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        if name in (None, ""):
+            return OK, {"object": {k: dict(v)
+                                   for k, v in env.properties.items()}}
+        if str(name) not in env.properties:
+            return INVALID_PARAMETER, {
+                "error": f"property [{name}] not found on [{env_name}]"}
+        return OK, {"object": {"name": str(name),
+                               **dict(env.properties[str(name)])}}
+
+    def addenvproperty(self, session, env_name=None, name=None, value=None,
+                       **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        if not name or self.PROP_NAME_RE.fullmatch(str(name)) is None:
+            return INVALID_PARAMETER, {
+                "error": "invalid parameter [name] for method "
+                         "[AddEnvProperty]"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        env.properties[str(name)] = {"value": "" if value is None
+                                     else str(value), "applied": False}
+        self._log(env, f"property [{name}] stored")
+        return OK, {"object": {"name": str(name),
+                               **dict(env.properties[str(name)])}}
+
+    def applyenvproperty(self, session, env_name=None, name=None, value=None,
+                         **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        if str(name) not in env.properties:
+            return INVALID_PARAMETER, {
+                "error": f"property [{name}] not found on [{env_name}]"}
+        record = env.properties[str(name)]
+        if value is not None:
+            record["value"] = str(value)
+        record["applied"] = True
+        self._log(env, f"property [{name}] applied")
+        return OK, {"object": {"name": str(name), **dict(record)}}
+
+    def removeenvproperty(self, session, env_name=None, name=None,
+                          **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        if str(name) not in env.properties:
+            return INVALID_PARAMETER, {
+                "error": f"property [{name}] not found on [{env_name}]"}
+        del env.properties[str(name)]
+        self._log(env, f"property [{name}] removed")
+        return OK, {"envName": env.name, "name": str(name)}
+
+    # -- environment export (environment/export/rest/*) ----------------------
+
+    def exportenv(self, session, env_name=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        record = {"id": self._new_id(), "status": "ready",
+                  "size": 1024 * len(env.files or {"x": 1}),
+                  "createdAt": self._now(),
+                  "fileUrl": f"https://mock.local/export/{env.name}/"
+                             f"{self._next_entity_id}.jca"}
+        env.exports.append(record)
+        self._log(env, f"environment export [{record['id']}] created")
+        return OK, {"object": dict(record)}
+
+    def getexports(self, session, env_name=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        return OK, {"array": [dict(e) for e in env.exports]}
+
+    def downloadexport(self, session, env_name=None, id=None, **_ignored):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        code, env = self._get_env(env_name)
+        if env is None:
+            return code, {"error": f"environment [{env_name}] not found"}
+        record = next((e for e in env.exports if str(e.get("id")) == str(id)),
+                      None)
+        if record is None:
+            return INVALID_PARAMETER, {
+                "error": f"export [{id}] not found on [{env_name}]"}
+        return OK, {"id": record["id"], "fileUrl": record["fileUrl"],
+                    "size": record["size"]}
+
+    # -- sessions & API tokens (users/authentication/rest/*) -----------------
+
+    def getsessions(self, session):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        now = self._now()
+        rows = [{"session": token, "expiresAt": expiry, "current":
+                 token == session, "userAgent": "mock-client"}
+                for token, expiry in self.sessions.items()
+                if expiry > now]
+        return OK, {"array": rows}
+
+    def gettokens(self, session):
+        code = self._auth(session)
+        if code != OK:
+            return code, {"error": "session expired or invalid"}
+        return OK, {"array": [dict(t) for t in self.tokens]}

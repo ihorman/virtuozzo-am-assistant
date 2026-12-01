@@ -16,7 +16,7 @@ Legend: ✅ covered by tools+flow · 🟡 tools exist, flow/questions thin · �
 | A3 | Package install questions (JPS `settings`: checkboxes, selects, regions, DB replication) with DEFAULTS | ✅ | per-field questions with defaults, "Use defaults for everything" chip, showIf groups asked when active |
 | A4 | Custom JPS install (URL or inline manifest) | ❌ | `jps_install` tool (marketplace/jps/rest/install) — M4 in progress |
 | A5 | Deploy custom app not in marketplace (git/archive/URL/Dockerfile/unknown language) | ✅ | `custom_deploy` flow: question-first (source, stack, name, size, DB, SSL, domain) with defaults |
-| A6 | VCS project manage: pull/update, branch, creds, remove | 🟡 | `vcs_update`, `vcs_projects`, `vcs_remove` tools + flow |
+| A6 | VCS project manage: pull/update, branch, creds, remove | ✅ | `vcs_projects`, `vcs_update` (pull+redeploy), `vcs_remove` + `vcs_manage` flow |
 | A7 | Maven build-node projects | 🟡 | extend deploy flow with build step (`build/*` methods) |
 | A8 | Marketplace: addons, installed packages list, uninstall | 🟡 | tools landed (M1): `marketplace_addons`, `marketplace_installed`, `marketplace_uninstall`; install + verify covered by the `marketplace_deploy` wizard, addons/uninstall are direct tool calls |
 | A9 | JPS install failures → read Cloud Scripting console log | ❌ | `jps_log` (marketplace/console/rest/readlog) wired into diagnose — M4 in progress |
@@ -39,12 +39,12 @@ Legend: ✅ covered by tools+flow · 🟡 tools exist, flow/questions thin · �
 | # | Scenario | Status | Work |
 |---|----------|--------|------|
 | C1 | DB provisioning + replication type choice | 🟡 | db_add wizard; add replication-type question (cluster packages) |
-| C2 | Docker run config: entrypoint/cmd/env vars/volumes/tags | ❌ | `container_config` tools (get/set) |
-| C3 | Env variables by node/group | 🟡 | extend container_config |
+| C2 | Docker run config: entrypoint/cmd/env vars/volumes/tags | ✅ | `container_config_get`, `container_entrypoint_set`, `container_cmd_set`, `container_env_get/set`, `container_volumes_*` |
+| C3 | Env variables by node/group | ✅ | `container_env_get/set` target `node_id` XOR `node_group` |
 | C4 | Logs read/clear/remove | ✅ | logs tools |
 | C5 | Stats/usage, quotas, billing history | 🟡 | usage tools; add `quotas` (`billing/account/*`) |
 | C6 | File manager: list/read/upload/extract/archive | 🟡 | file_list/read exist; upload/extract need multipart handling |
-| C7 | Env properties key=value | 🟡 | `property_get/set` |
+| C7 | Env properties key=value | ✅ | `env_property_get/set/remove` (addenvproperty + applyenvproperty) |
 | C8 | Execute command on node (where supported) | ❌ | `node_exec` (guarded, confirm) |
 
 ## D. Network & security (P1)
@@ -54,8 +54,8 @@ Legend: ✅ covered by tools+flow · 🟡 tools exist, flow/questions thin · �
 | D1 | Built-in domains add/remove | ✅ | domain_setup wizard |
 | D2 | Custom external domains bind/unbind | ✅ | domain_setup |
 | D3 | SSL: Let's Encrypt bind | ✅ | ssl wizard |
-| D4 | SSL: custom cert add/edit/delete/unbind | 🟡 | `ssl_cert_set`, `ssl_cert_list`, `ssl_cert_remove` |
-| D5 | External IPs attach/detach/swap/move/count | ❌ | `ext_ip_*` tools (confirm-heavy) |
+| D4 | SSL: custom cert add/edit/delete/unbind | ✅ | `ssl_cert_list/set/remove` + `ssl_cert_install`/`ssl_cert_remove` flows (PEM never echoed) |
+| D5 | External IPs attach/detach/swap/move/count | ✅ | `ext_ip_set/attach/detach/swap` (confirm-heavy, exact targets) + `ext_ip_setup`/`ext_ip_swap` flows |
 | D6 | Ports & endpoints add/edit/remove, port redirects | ✅ | endpoints tools (warn + confirm) |
 | D7 | Container firewall rules + audit | ✅ | firewall tools + security flow |
 | D8 | Blue/green: swap domains/IPs between envs | 🟡 | `swap_domains` exists; add `swap_ips` + flow |
@@ -68,9 +68,9 @@ Legend: ✅ covered by tools+flow · 🟡 tools exist, flow/questions thin · �
 | E2 | Collaboration roles/policies deep management | ❌ | `collab_roles`, `collab_policies` |
 | E3 | SSH access info, passwords reset | ✅ | access tools |
 | E4 | Task scheduler (cron) | ✅ | schedule_task wizard |
-| E5 | Export env / backup pattern (export+clone) | ❌ | `env_export` tools |
+| E5 | Export env / backup pattern (export+clone) | ✅ | `env_export`, `env_getexports`, `env_download` + `export_env` flow |
 | E6 | Tracking/audit history | 🟡 | `tracking_list` |
-| E7 | API tokens / sessions management | ❌ | `token_list`, `session_list` (read-only first) |
+| E7 | API tokens / sessions management | ✅ | `token_list`, `session_list` (read-only; values masked) |
 
 ## Cross-cutting doctrine (applies to every flow)
 

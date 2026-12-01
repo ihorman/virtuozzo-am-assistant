@@ -327,6 +327,31 @@ CRON = {"type": "string", "maxLength": 64,
         "pattern": r"^[0-9*/, \-]+$",
         "description": "Five-field cron expression (minute hour day-of-month "
                        "month day-of-week), e.g. '0 2 * * *'."}
+
+# Wave 2 shapes: PEM material (multiline, never echoed back), free-form
+# command text, property names and export ids.
+PEM_TEXT_CERT = {
+    "type": "string", "minLength": 1, "maxLength": 65536,
+    "description": "PEM certificate text (starts '-----BEGIN "
+                   "CERTIFICATE-----'). Forwarded once, never echoed back."}
+PEM_TEXT_KEY = {
+    "type": "string", "minLength": 1, "maxLength": 65536,
+    "description": "PEM private key text (starts '-----BEGIN ... PRIVATE "
+                   "KEY-----'). Forwarded once, never echoed back."}
+PEM_TEXT_CHAIN = {
+    "type": "string", "maxLength": 65536,
+    "description": "Optional PEM intermediate chain. Forwarded once, never "
+                   "echoed back."}
+CMD_TEXT = {"type": "string", "minLength": 1, "maxLength": 4096,
+            "description": "Free-form command/entrypoint text."}
+PROP_NAME = {"type": "string", "minLength": 1, "maxLength": 128,
+             "pattern": r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+             "description": "Environment property name (key)."}
+EXPORT_ID = {"type": ["integer", "string"],
+             "description": "Export id exactly as listed by env_getexports.",
+             "minimum": 0, "maximum": 1000000000000,
+             "maxLength": 128,
+             "pattern": r"^[A-Za-z0-9._-]{1,128}$"}
 COMMAND = {"type": "string", "maxLength": 256,
            "pattern": r"^[A-Za-z0-9 ._/:,@%+=,-]+$",
            "description": "What the scheduled task runs, e.g. "
@@ -1845,6 +1870,440 @@ async def _h_deploy_any(client: JelasticClient, args: dict) -> dict:
                        f"verify with app_healthcheck")}
 
 
+# --- wave 2 coverage: VCS manage, SSL certs, ext IPs, container config -------
+# (docs/WORKPLAN-SCENARIOS.md A6, C2, C3, C7, D4, D5, E5, E7)
+
+def _node_target(args: dict) -> Tuple[Optional[int], Optional[str]]:
+    """One node selector: [node_id] XOR [node_group] (both is ambiguous)."""
+    node_id = _opt_int(args, "node_id")
+    node_group = _opt_str(args, "node_group")
+    if node_id is not None and node_group:
+        raise ToolInputError("pass either [node_id] or [node_group], not both")
+    return node_id, node_group
+
+
+async def _env_group_names(client: JelasticClient, env_name: str) -> list:
+    info = await client.env_info(env_name)
+    names = {str(g.get("name")) for g in (info.get("nodeGroups") or [])
+             if isinstance(g, dict) and g.get("name")}
+    names.update(str(n.get("nodeGroup")) for n in (info.get("nodes") or [])
+                 if isinstance(n, dict) and n.get("nodeGroup"))
+    return sorted(names)
+
+
+async def _require_node_group(client: JelasticClient, env_name: str,
+                              node_group: str) -> str:
+    """Exact-target doctrine (D5): a node group must exist before we touch it,
+    and a miss lists the available groups (did-you-mean)."""
+    names = await _env_group_names(client, env_name)
+    if node_group not in names:
+        raise ToolInputError(
+            f"node group [{node_group}] does not exist in [{env_name}]; "
+            f"available node groups: {', '.join(names) or 'none'}")
+    return node_group
+
+
+async def _require_env(client: JelasticClient, env_name: str) -> None:
+    """Exact-target doctrine: confirm the environment exists before acting,
+    and a miss lists the account's environments."""
+    try:
+        await client.env_info(env_name)
+    except EnvironmentNotFoundError:
+        listed = await client.list_envs()
+        names = [str(e.get("envName")) for e in listed]
+        raise ToolInputError(
+            f"environment [{env_name}] does not exist; available "
+            f"environments: {', '.join(names) or 'none'}") from None
+
+
+# -- VCS manage (A6) ----------------------------------------------------------
+
+async def _h_vcs_projects(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    projects = await client.vcs_projects(env_name)
+    detail = ("registered VCS projects with their branch and context"
+              if projects else
+              "no VCS project is registered in this environment - "
+              "deploy_vcs registers one")
+    return {"env_name": env_name, "projects": projects,
+            "count": len(projects), "detail": detail}
+
+
+async def _h_vcs_update(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    context = _opt_str(args, "context") or "ROOT"
+    changes = await client.vcs_update(env_name, context=context)
+    return {"env_name": env_name, "context": context,
+            "changes": (changes or {}).get("changes"),
+            "steps": ["update"],
+            "detail": ("pulled the latest revision and redeployed context "
+                       f"[{context}] (asynchronous); verify with "
+                       "app_healthcheck")}
+
+
+async def _h_vcs_remove(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    project = _req_str(args, "project")
+    projects = await client.vcs_projects(env_name)
+    known = [str(p.get("context") or p.get("project") or p.get("name") or "")
+             for p in projects if isinstance(p, dict)]
+    known = [k for k in known if k]
+    if known and project not in known:
+        raise ToolInputError(
+            f"VCS project [{project}] is not registered in [{env_name}]; "
+            f"available projects: {', '.join(known)}")
+    await client.vcs_remove(env_name, project)
+    return {"env_name": env_name, "project": project, "steps": ["removeproject"],
+            "detail": (f"VCS project [{project}] removed from [{env_name}]; "
+                       f"deployed files stay in place until overwritten")}
+
+
+# -- custom SSL certificates (D4) ---------------------------------------------
+
+def _check_pem(cert: str, key: str) -> None:
+    if "-----BEGIN" not in cert or "CERTIFICATE" not in cert:
+        raise ToolInputError(
+            "[cert] must be a PEM certificate (text starting with "
+            "'-----BEGIN CERTIFICATE-----')")
+    if "-----BEGIN" not in key or "PRIVATE KEY" not in key:
+        raise ToolInputError(
+            "[key] must be a PEM private key (text starting with "
+            "'-----BEGIN ... PRIVATE KEY-----')")
+
+
+async def _h_ssl_cert_list(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    certs = await client.get_ssl_certs(env_name)
+    ssl = await client.get_ssl(env_name)
+    return {"env_name": env_name, "certs": certs, "count": len(certs),
+            "ssl": ssl,
+            "detail": ("custom certificates stored on the environment and "
+                       "their bindings" if certs else
+                       "no custom certificate is stored - ssl_cert_set adds "
+                       "one (ssl_letsencrypt issues Let's Encrypt)")}
+
+
+async def _h_ssl_cert_set(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    ext_domain = _req_str(args, "ext_domain")
+    cert = _req_str(args, "cert")
+    key = _req_str(args, "key")
+    intermediate = _opt_str(args, "intermediate")
+    _check_pem(cert, key)
+    await client.add_ssl_cert(env_name, cert, key,
+                              intermediate=intermediate)
+    await client.bind_ssl_cert(env_name, ext_domain, cert=cert, key=key,
+                               intermediate=intermediate)
+    return {"env_name": env_name, "ext_domain": ext_domain,
+            "steps": ["addsslcert", "bindsslcert"], "has_intermediate":
+                bool(intermediate),
+            "detail": (f"custom certificate stored and bound to "
+                       f"[{ext_domain}] on [{env_name}]; the PEM material "
+                       f"was forwarded once and is never echoed")}
+
+
+async def _h_ssl_cert_remove(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    ext_domain = _req_str(args, "ext_domain")
+    await client.unbind_ssl_cert(env_name, ext_domain)
+    return {"env_name": env_name, "ext_domain": ext_domain,
+            "steps": ["unbindsslcert"],
+            "detail": (f"custom certificate unbound from [{ext_domain}] on "
+                       f"[{env_name}]; the stored certificate itself stays "
+                       f"until removed in the dashboard")}
+
+
+# -- external IPs (D5) --------------------------------------------------------
+
+async def _h_ext_ip_set(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    node_group = _req_str(args, "node_group")
+    count = _req_int(args, "count")
+    await _require_env(client, env_name)
+    await _require_node_group(client, env_name, node_group)
+    result = await client.set_ext_ip_count(env_name, node_group, count)
+    return {"env_name": env_name, "node_group": node_group, "count": count,
+            "result": result,
+            "detail": (f"external IP count of node group [{node_group}] in "
+                       f"[{env_name}] set to {count} (asynchronous)")}
+
+
+async def _h_ext_ip_attach(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    node_group = _req_str(args, "node_group")
+    await _require_env(client, env_name)
+    await _require_node_group(client, env_name, node_group)
+    result = await client.attach_ext_ip(env_name, node_group)
+    return {"env_name": env_name, "node_group": node_group, "result": result,
+            "detail": (f"one external IP attached to node group "
+                       f"[{node_group}] in [{env_name}] (asynchronous)")}
+
+
+async def _h_ext_ip_detach(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    node_group = _req_str(args, "node_group")
+    await _require_env(client, env_name)
+    await _require_node_group(client, env_name, node_group)
+    result = await client.detach_ext_ip(env_name, node_group)
+    return {"env_name": env_name, "node_group": node_group, "result": result,
+            "detail": (f"one external IP detached from node group "
+                       f"[{node_group}] in [{env_name}] (asynchronous)")}
+
+
+async def _h_ext_ip_swap(client: JelasticClient, args: dict) -> dict:
+    src_env_name = _req_str(args, "src_env_name")
+    dst_env_name = _req_str(args, "dst_env_name")
+    if src_env_name == dst_env_name:
+        raise ToolInputError(
+            "[src_env_name] and [dst_env_name] must be two different "
+            "environments")
+    await _require_env(client, src_env_name)
+    await _require_env(client, dst_env_name)
+    result = await client.swap_ext_ips(src_env_name, dst_env_name)
+    return {"src_env_name": src_env_name, "dst_env_name": dst_env_name,
+            "result": result,
+            "detail": (f"external IPs swapped between [{src_env_name}] and "
+                       f"[{dst_env_name}] (asynchronous); this is the "
+                       f"blue/green traffic switch")}
+
+
+# -- container run config (C2, C3) --------------------------------------------
+
+async def _h_container_env_get(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    node_id, node_group = _node_target(args)
+    variables = await client.get_container_env_vars(
+        env_name, node_id=node_id, node_group=node_group)
+    return {"env_name": env_name, "node_id": node_id,
+            "node_group": node_group, "variables": variables,
+            "count": len(variables)}
+
+
+async def _h_container_env_set(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    node_id, node_group = _node_target(args)
+    variables = args.get("variables")
+    remove = args.get("remove") or []
+    if variables is not None and (not isinstance(variables, dict)
+                                  or not variables):
+        raise ToolInputError("argument [variables] must be a non-empty object")
+    if not variables and not remove:
+        raise ToolInputError(
+            "pass [variables] to set, [remove] to delete, or both")
+    if variables:
+        await client.set_container_env_vars(env_name, variables,
+                                            node_id=node_id,
+                                            node_group=node_group)
+    for name in remove:
+        await client.remove_container_env_var(env_name, str(name),
+                                              node_id=node_id,
+                                              node_group=node_group)
+    current = await client.get_container_env_vars(
+        env_name, node_id=node_id, node_group=node_group)
+    return {"env_name": env_name, "node_id": node_id,
+            "node_group": node_group,
+            "set": sorted(variables or {}), "removed": list(remove),
+            "variables": current, "count": len(current),
+            "detail": (f"container environment variables updated "
+                       f"({len(variables or {})} set, {len(remove)} "
+                       f"removed); the container restarts to pick them up")}
+
+
+async def _h_container_volumes_list(client: JelasticClient, args: dict
+                                    ) -> dict:
+    env_name = _req_str(args, "env_name")
+    node_id, node_group = _node_target(args)
+    volumes = await client.get_container_volumes(env_name, node_id=node_id,
+                                                 node_group=node_group)
+    return {"env_name": env_name, "node_id": node_id,
+            "node_group": node_group, "volumes": volumes,
+            "count": len(volumes)}
+
+
+async def _h_container_volumes_add(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    node_id, node_group = _node_target(args)
+    path = _req_str(args, "path")
+    read_only = args.get("read_only") is True
+    await client.add_container_volume(env_name, path, read_only=read_only,
+                                      node_id=node_id, node_group=node_group)
+    volumes = await client.get_container_volumes(env_name, node_id=node_id,
+                                                 node_group=node_group)
+    return {"env_name": env_name, "node_id": node_id,
+            "node_group": node_group, "path": path, "read_only": read_only,
+            "volumes": volumes, "count": len(volumes),
+            "detail": (f"volume [{path}] added"
+                       + (" (read-only)" if read_only else "")
+                       + "; persisted data lives outside the container")}
+
+
+async def _h_container_volumes_remove(client: JelasticClient, args: dict
+                                      ) -> dict:
+    env_name = _req_str(args, "env_name")
+    node_id, node_group = _node_target(args)
+    path = _req_str(args, "path")
+    await client.remove_container_volume(env_name, path, node_id=node_id,
+                                         node_group=node_group)
+    volumes = await client.get_container_volumes(env_name, node_id=node_id,
+                                                 node_group=node_group)
+    return {"env_name": env_name, "node_id": node_id,
+            "node_group": node_group, "path": path,
+            "volumes": volumes, "count": len(volumes),
+            "detail": (f"volume [{path}] removed; files already written to "
+                       f"it stay on the node's persistent storage")}
+
+
+async def _h_container_config_get(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    node_id = _opt_int(args, "node_id")
+    config = await client.get_container_run_config(env_name,
+                                                   node_id=node_id)
+    entrypoint = (config.get("entryPoint") or config.get("entrypoint"))
+    cmd = (config.get("cmd") or config.get("runCmd")
+           or config.get("command"))
+    return {"env_name": env_name, "node_id": node_id,
+            "entrypoint": entrypoint, "cmd": cmd,
+            "config": config}
+
+
+async def _h_container_entrypoint_set(client: JelasticClient, args: dict
+                                      ) -> dict:
+    env_name = _req_str(args, "env_name")
+    node_id = _opt_int(args, "node_id")
+    entrypoint = _req_str(args, "entrypoint")
+    result = await client.set_container_entrypoint(env_name, entrypoint,
+                                                   node_id=node_id)
+    return {"env_name": env_name, "node_id": node_id,
+            "entrypoint": entrypoint, "result": result,
+            "detail": ("container entrypoint set; the container restarts "
+                       "with the new entrypoint")}
+
+
+async def _h_container_cmd_set(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    node_id = _opt_int(args, "node_id")
+    cmd = _req_str(args, "cmd")
+    result = await client.set_container_run_cmd(env_name, cmd,
+                                                node_id=node_id)
+    return {"env_name": env_name, "node_id": node_id, "cmd": cmd,
+            "result": result,
+            "detail": ("container run command set; the container restarts "
+                       "to run it")}
+
+
+# -- environment properties (C7) ----------------------------------------------
+
+async def _h_env_property_get(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    name = _opt_str(args, "name")
+    body = await client.get_env_property(env_name, name)
+    if name:
+        value = body.get("value") if isinstance(body, dict) else body
+        return {"env_name": env_name, "name": name, "value": value,
+                "property": body}
+    return {"env_name": env_name, "properties": body}
+
+
+async def _h_env_property_set(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    name = _req_str(args, "name")
+    value = _req_str(args, "value")
+    await client.set_env_property(env_name, name, value)
+    return {"env_name": env_name, "name": name, "value": value,
+            "steps": ["addenvproperty", "applyenvproperty"],
+            "detail": (f"property [{name}] stored and applied on "
+                       f"[{env_name}]")}
+
+
+async def _h_env_property_remove(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    name = _req_str(args, "name")
+    await client.remove_env_property(env_name, name)
+    return {"env_name": env_name, "name": name,
+            "steps": ["removeenvproperty"],
+            "detail": f"property [{name}] removed from [{env_name}]"}
+
+
+# -- environment export (E5) --------------------------------------------------
+
+async def _h_env_export(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    result = await client.export_env(env_name)
+    return {"env_name": env_name, "export": result,
+            "detail": ("export started (asynchronous); watch env_getexports "
+                       "for the finished file, then env_download for the "
+                       "link")}
+
+
+async def _h_env_getexports(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    exports = await client.get_exports(env_name)
+    return {"env_name": env_name, "exports": exports,
+            "count": len(exports),
+            "detail": ("export files with their status and size"
+                       if exports else
+                       "no export exists yet - env_export creates one")}
+
+
+async def _h_env_download(client: JelasticClient, args: dict) -> dict:
+    env_name = _req_str(args, "env_name")
+    export_id = args.get("export_id")
+    if isinstance(export_id, bool) or not isinstance(export_id, (str, int)):
+        raise ToolInputError("argument [export_id] must be an export id")
+    exports = await client.get_exports(env_name)
+    known = [str(e.get("id") or e.get("exportId") or e.get("name") or "")
+             for e in exports if isinstance(e, dict)]
+    known = [k for k in known if k]
+    if known and str(export_id) not in known:
+        raise ToolInputError(
+            f"export [{export_id}] not found in [{env_name}]; available "
+            f"exports: {', '.join(known)}")
+    record = await client.download_export(env_name, export_id)
+    return {"env_name": env_name, "export_id": str(export_id),
+            "url": record.get("url"), "size": record.get("size"),
+            "detail": ("download link resolved; open the URL to save the "
+                       "export archive")}
+
+
+# -- API tokens & sessions (E7, read-only) ------------------------------------
+
+def _scrub_secret_rows(rows: list) -> list:
+    """Token/session rows are metadata only - any value under a secret-ish
+    key is masked (mask_secrets catches most; this covers bare 'value')."""
+    out = []
+    for row in rows:
+        if not isinstance(row, dict):
+            out.append(row)
+            continue
+        clean = {}
+        for key, value in row.items():
+            lowered = str(key).lower()
+            if (lowered in ("value", "token", "session", "key", "secret",
+                            "password", "credential")
+                    or "token" in lowered or "secret" in lowered):
+                clean[key] = (value if isinstance(value, bool)
+                              else security.MASK)
+            else:
+                clean[key] = value
+        out.append(clean)
+    return out
+
+
+async def _h_token_list(client: JelasticClient, args: dict) -> dict:
+    tokens = _scrub_secret_rows(await client.get_tokens())
+    return {"tokens": tokens, "count": len(tokens),
+            "detail": ("API tokens of the account - metadata only, token "
+                       "values are masked (read-only; create/revoke stays "
+                       "in the dashboard)")}
+
+
+async def _h_session_list(client: JelasticClient, args: dict) -> dict:
+    sessions = _scrub_secret_rows(await client.get_sessions())
+    return {"sessions": sessions, "count": len(sessions),
+            "detail": ("active sessions of the account - metadata only, "
+                       "session values are masked (read-only)")}
+
+
 # --- registry ---------------------------------------------------------------
 
 TOOLS: dict[str, ToolSpec] = {spec.name: spec for spec in [
@@ -2444,6 +2903,273 @@ TOOLS: dict[str, ToolSpec] = {spec.name: spec for spec in [
             "start_time": TIME_POINT,
             "end_time": TIME_POINT,
         }, (), mutating=False), _h_usage_list),
+
+    # -- wave 2: VCS manage (A6) --
+    ToolSpec(
+        "vcs_projects",
+        "VCS (Git) projects registered on an environment: context, repository "
+        "URL, branch. The manage loop's read side.",
+        _schema({"env_name": _ENV_NAME}, ("env_name",), mutating=False),
+        _h_vcs_projects),
+    ToolSpec(
+        "vcs_update",
+        "Pull the latest revision of a VCS project and redeploy it "
+        "(update = pull + redeploy). " + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "context": {**CONTEXT, "description": "Deployment context of the "
+                        "project. Default 'ROOT'."},
+        }, ("env_name",), mutating=True), _h_vcs_update),
+    ToolSpec(
+        "vcs_remove",
+        "Remove a VCS project from an environment context (the deployed files "
+        "stay until overwritten). " + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "project": {**CONTEXT, "description": "Project context exactly "
+                        "as listed by vcs_projects (e.g. 'ROOT')."},
+        }, ("env_name", "project"), mutating=True), _h_vcs_remove),
+
+    # -- wave 2: custom SSL certificates (D4) --
+    ToolSpec(
+        "ssl_cert_list",
+        "Custom SSL certificates stored on an environment and their domain "
+        "bindings.",
+        _schema({"env_name": _ENV_NAME}, ("env_name",), mutating=False),
+        _h_ssl_cert_list),
+    ToolSpec(
+        "ssl_cert_set",
+        "Store a custom SSL certificate (PEM cert + private key + optional "
+        "intermediate chain) and bind it to an external domain "
+        "(addsslcert + bindsslcert). The PEM material is forwarded once and "
+        "never echoed back. " + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "ext_domain": {**DOMAIN, "description": "External domain to bind "
+                           "the certificate to (must be bound to the "
+                           "environment)."},
+            "cert": PEM_TEXT_CERT,
+            "key": PEM_TEXT_KEY,
+            "intermediate": PEM_TEXT_CHAIN,
+        }, ("env_name", "ext_domain", "cert", "key"), mutating=True),
+        _h_ssl_cert_set),
+    ToolSpec(
+        "ssl_cert_remove",
+        "Unbind the custom SSL certificate from an external domain "
+        "(unbindsslcert). " + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "ext_domain": {**DOMAIN, "description": "External domain to "
+                           "unbind."},
+        }, ("env_name", "ext_domain"), mutating=True), _h_ssl_cert_remove),
+
+    # -- wave 2: external IPs (D5, confirm-heavy, exact targets) --
+    ToolSpec(
+        "ext_ip_set",
+        "Set how many external (public) IPs a node group holds. Exact "
+        "targets only: the environment and node group must exist. "
+        + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "node_group": {**NODE_GROUP, "description": "Node group exactly "
+                           "as listed by env_info (e.g. 'cp')."},
+            "count": {"type": "integer", "minimum": 0, "maximum": 16,
+                      "description": "How many external IPs the group should "
+                                     "hold (0 detaches all)."},
+        }, ("env_name", "node_group", "count"), mutating=True), _h_ext_ip_set),
+    ToolSpec(
+        "ext_ip_attach",
+        "Attach one external (public) IP to a node group. Exact targets "
+        "only: the environment and node group must exist. " + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "node_group": {**NODE_GROUP, "description": "Node group exactly "
+                           "as listed by env_info."},
+        }, ("env_name", "node_group"), mutating=True), _h_ext_ip_attach),
+    ToolSpec(
+        "ext_ip_detach",
+        "Detach one external (public) IP from a node group (services on that "
+        "IP stop being reachable from the Internet). Exact targets only. "
+        + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "node_group": {**NODE_GROUP, "description": "Node group exactly "
+                           "as listed by env_info."},
+        }, ("env_name", "node_group"), mutating=True), _h_ext_ip_detach),
+    ToolSpec(
+        "ext_ip_swap",
+        "Swap the external (public) IPs of two environments - the blue/green "
+        "traffic switch. Both environments are named explicitly. "
+        + _CONFIRM_NOTE,
+        _schema({
+            "src_env_name": {**_ENV_NAME, "description": "Environment that "
+                             "gives its IPs away."},
+            "dst_env_name": {**_ENV_NAME, "description": "Environment that "
+                             "receives those IPs (must differ from "
+                             "src_env_name)."},
+        }, ("src_env_name", "dst_env_name"), mutating=True), _h_ext_ip_swap),
+
+    # -- wave 2: container run config (C2, C3) --
+    ToolSpec(
+        "container_env_get",
+        "Read a container's environment variables (by node id or by node "
+        "group).",
+        _schema({
+            "env_name": _ENV_NAME,
+            "node_id": {**NODE_ID, "description": "Node id from env_info "
+                        "(default: the environment's master node)."},
+            "node_group": {**NODE_GROUP, "description": "Node group to read "
+                           "(instead of node_id)."},
+        }, ("env_name",), mutating=False), _h_container_env_get),
+    ToolSpec(
+        "container_env_set",
+        "Set and/or remove a container's environment variables (by node id "
+        "or by node group). The container restarts to pick them up. "
+        + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "node_id": {**NODE_ID, "description": "Node id from env_info "
+                        "(default: the environment's master node)."},
+            "node_group": {**NODE_GROUP, "description": "Node group to write "
+                           "(instead of node_id)."},
+            "variables": {"type": "object", "maxProperties": 100,
+                          "keyPattern": r"^[A-Za-z_][A-Za-z0-9_]{0,63}$",
+                          "valueMaxLength": 4096,
+                          "description": "Variables to set/merge "
+                                         "({\"KEY\": \"value\"})."},
+            "remove": {"type": "array", "maxItems": 100,
+                       "items": {"type": "string", "maxLength": 64,
+                                 "pattern": r"^[A-Za-z_][A-Za-z0-9_]{0,63}$"},
+                       "description": "Variable names to delete."},
+        }, ("env_name",), mutating=True), _h_container_env_set),
+    ToolSpec(
+        "container_volumes_list",
+        "List a container's persistent volume mounts (by node id or node "
+        "group).",
+        _schema({
+            "env_name": _ENV_NAME,
+            "node_id": {**NODE_ID, "description": "Node id from env_info "
+                        "(default: master node)."},
+            "node_group": {**NODE_GROUP, "description": "Node group to read "
+                           "(instead of node_id)."},
+        }, ("env_name",), mutating=False), _h_container_volumes_list),
+    ToolSpec(
+        "container_volumes_add",
+        "Mount a persistent volume path into a container (data written there "
+        "survives container restarts). " + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "node_id": {**NODE_ID, "description": "Node id from env_info "
+                        "(default: master node)."},
+            "node_group": {**NODE_GROUP, "description": "Node group to write "
+                           "(instead of node_id)."},
+            "path": {**FILE_PATH, "description": "Absolute path to mount, "
+                     "e.g. '/data'."},
+            "read_only": {"type": "boolean",
+                          "description": "Mount read-only (default false)."},
+        }, ("env_name", "path"), mutating=True), _h_container_volumes_add),
+    ToolSpec(
+        "container_volumes_remove",
+        "Remove a persistent volume mount from a container (files already "
+        "written stay on the node). " + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "node_id": {**NODE_ID, "description": "Node id from env_info "
+                        "(default: master node)."},
+            "node_group": {**NODE_GROUP, "description": "Node group to write "
+                           "(instead of node_id)."},
+            "path": {**FILE_PATH, "description": "Mounted path to remove."},
+        }, ("env_name", "path"), mutating=True), _h_container_volumes_remove),
+    ToolSpec(
+        "container_config_get",
+        "Read a container's Docker run config: entrypoint, run command, "
+        "volumes.",
+        _schema({
+            "env_name": _ENV_NAME,
+            "node_id": {**NODE_ID, "description": "Node id from env_info "
+                        "(default: master node)."},
+        }, ("env_name",), mutating=False), _h_container_config_get),
+    ToolSpec(
+        "container_entrypoint_set",
+        "Set a container's entrypoint (the container restarts with it). "
+        + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "node_id": {**NODE_ID, "description": "Node id from env_info "
+                        "(default: master node)."},
+            "entrypoint": {**CMD_TEXT, "description": "Entrypoint, e.g. "
+                           "'/entrypoint.sh'."},
+        }, ("env_name", "entrypoint"), mutating=True),
+        _h_container_entrypoint_set),
+    ToolSpec(
+        "container_cmd_set",
+        "Set a container's run command (the container restarts to run it). "
+        + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "node_id": {**NODE_ID, "description": "Node id from env_info "
+                        "(default: master node)."},
+            "cmd": {**CMD_TEXT, "description": "Run command, e.g. "
+                    "'sleep infinity'."},
+        }, ("env_name", "cmd"), mutating=True), _h_container_cmd_set),
+
+    # -- wave 2: environment properties (C7) --
+    ToolSpec(
+        "env_property_get",
+        "Read environment properties (custom key=value metadata); with [name] "
+        "one property, without it the list where the platform returns it.",
+        _schema({
+            "env_name": _ENV_NAME,
+            "name": {**PROP_NAME, "description": "Property name (omit for "
+                     "the list)."},
+        }, ("env_name",), mutating=False), _h_env_property_get),
+    ToolSpec(
+        "env_property_set",
+        "Set and apply an environment property (key=value). " + _CONFIRM_NOTE,
+        _schema({
+            "env_name": _ENV_NAME,
+            "name": PROP_NAME,
+            "value": {**CMD_TEXT, "description": "Property value."},
+        }, ("env_name", "name", "value"), mutating=True), _h_env_property_set),
+    ToolSpec(
+        "env_property_remove",
+        "Remove an environment property. " + _CONFIRM_NOTE,
+        _schema({"env_name": _ENV_NAME, "name": PROP_NAME},
+                ("env_name", "name"), mutating=True), _h_env_property_remove),
+
+    # -- wave 2: environment export (E5) --
+    ToolSpec(
+        "env_export",
+        "Start an environment export (a downloadable archive of the "
+        "environment). Asynchronous: watch env_getexports, then "
+        "env_download. " + _CONFIRM_NOTE,
+        _schema({"env_name": _ENV_NAME}, ("env_name",), mutating=True),
+        _h_env_export),
+    ToolSpec(
+        "env_getexports",
+        "List the export archives of an environment (id, status, size).",
+        _schema({"env_name": _ENV_NAME}, ("env_name",), mutating=False),
+        _h_env_getexports),
+    ToolSpec(
+        "env_download",
+        "Resolve the download link for one export archive.",
+        _schema({
+            "env_name": _ENV_NAME,
+            "export_id": EXPORT_ID,
+        }, ("env_name", "export_id"), mutating=False), _h_env_download),
+
+    # -- wave 2: API tokens & sessions (E7, read-only) --
+    ToolSpec(
+        "token_list",
+        "API tokens of the account - metadata only (id, name, scopes, "
+        "dates); token VALUES are masked. Read-only: create/revoke stays in "
+        "the dashboard.",
+        _schema({}, mutating=False), _h_token_list),
+    ToolSpec(
+        "session_list",
+        "Active sessions of the account - metadata only; session values are "
+        "masked. Read-only.",
+        _schema({}, mutating=False), _h_session_list),
 ]}
 
 

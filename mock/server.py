@@ -319,6 +319,122 @@ def create_app(state: Optional[MockJelastic] = None) -> FastAPI:
             return _envelope(*st.getextendedaccountbillinghistorybyperiod(
                 p.get("session"), p.get("startTime"), p.get("endTime")))
 
+        # Wave 2: VCS project manage (environment/deployment/rest/*).
+        if method == "environment/deployment/rest/getprojects":
+            return _envelope(*st.getprojects(
+                p.get("session"), p.get("envName")))
+        if method == "environment/deployment/rest/getprojectinfo":
+            return _envelope(*st.getprojectinfo(
+                p.get("session"), p.get("envName"), p.get("project")))
+        if method == "environment/deployment/rest/removeproject":
+            return _envelope(*st.removeproject(
+                p.get("session"), p.get("envName"), p.get("project")))
+
+        # Wave 2: custom SSL certificates (environment/binder/rest/*).
+        if method == "environment/binder/rest/getssl":
+            return _envelope(*st.getssl(p.get("session"), p.get("envName")))
+        if method == "environment/binder/rest/getsslcerts":
+            return _envelope(*st.getsslcerts(
+                p.get("session"), p.get("envName")))
+        if method == "environment/binder/rest/addsslcert":
+            return _envelope(*st.addsslcert(
+                p.get("session"), p.get("envName"), p.get("cert"),
+                p.get("key"), p.get("intermediate")))
+        if method == "environment/binder/rest/bindsslcert":
+            return _envelope(*st.bindsslcert(
+                p.get("session"), p.get("envName"), p.get("extDomain"),
+                p.get("cert"), p.get("key"), p.get("intermediate")))
+        if method == "environment/binder/rest/unbindsslcert":
+            return _envelope(*st.unbindsslcert(
+                p.get("session"), p.get("envName"), p.get("extDomain")))
+
+        # Wave 2: external IPs (environment/binder/rest/*).
+        if method == "environment/binder/rest/attachextip":
+            return _envelope(*st.attachextip(
+                p.get("session"), p.get("envName"), p.get("nodeGroup")))
+        if method == "environment/binder/rest/detachextip":
+            return _envelope(*st.detachextip(
+                p.get("session"), p.get("envName"), p.get("nodeGroup")))
+        if method == "environment/binder/rest/setextipcount":
+            return _envelope(*st.setextipcount(
+                p.get("session"), p.get("envName"), p.get("nodeGroup"),
+                p.get("count")))
+        if method == "environment/binder/rest/swapextips":
+            return _envelope(*st.swapextips(
+                p.get("session"), p.get("srcEnvName"), p.get("dstEnvName")))
+
+        # Wave 2: container run config (environment/control/rest/*).
+        if method == "environment/control/rest/setcontainerenvvars":
+            return _envelope(*st.setcontainerenvvars(
+                p.get("session"), p.get("envName"), p.get("nodeId"),
+                p.get("vars")))
+        if method == "environment/control/rest/getcontainerrunconfig":
+            return _envelope(*st.getcontainerrunconfig(
+                p.get("session"), p.get("envName"), p.get("nodeId")))
+        if method == "environment/control/rest/setcontainerentrypoint":
+            return _envelope(*st.setcontainerentrypoint(
+                p.get("session"), p.get("envName"), p.get("nodeId"),
+                p.get("entryPoint")))
+        if method == "environment/control/rest/setcontainerruncmd":
+            return _envelope(*st.setcontainerruncmd(
+                p.get("session"), p.get("envName"), p.get("nodeId"),
+                p.get("cmd")))
+        if method == "environment/control/rest/getcontainervolumesbyid":
+            return _envelope(*st.getcontainervolumesbyid(
+                p.get("session"), p.get("envName"), p.get("nodeId")))
+        if method == "environment/control/rest/getcontainervolumesbygroup":
+            return _envelope(*st.getcontainervolumesbygroup(
+                p.get("session"), p.get("envName"), p.get("nodeGroup")))
+        if method == "environment/control/rest/addcontainervolume":
+            return _envelope(*st.addcontainervolume(
+                p.get("session"), p.get("envName"), p.get("nodeId"),
+                p.get("path"), p.get("readOnly")))
+        if method == "environment/control/rest/addcontainervolumebygroup":
+            return _envelope(*st.addcontainervolumebygroup(
+                p.get("session"), p.get("envName"), p.get("nodeGroup"),
+                p.get("path"), p.get("readOnly")))
+        if method == "environment/control/rest/removecontainervolume":
+            return _envelope(*st.removecontainervolume(
+                p.get("session"), p.get("envName"), p.get("nodeId"),
+                p.get("path")))
+        if method == "environment/control/rest/removecontainervolumebygroup":
+            return _envelope(*st.removecontainervolumebygroup(
+                p.get("session"), p.get("envName"), p.get("nodeGroup"),
+                p.get("path")))
+
+        # Wave 2: environment properties (environment/control/rest/*).
+        if method == "environment/control/rest/getenvproperty":
+            return _envelope(*st.getenvproperty(
+                p.get("session"), p.get("envName"), p.get("name")))
+        if method == "environment/control/rest/addenvproperty":
+            return _envelope(*st.addenvproperty(
+                p.get("session"), p.get("envName"), p.get("name"),
+                p.get("value")))
+        if method == "environment/control/rest/applyenvproperty":
+            return _envelope(*st.applyenvproperty(
+                p.get("session"), p.get("envName"), p.get("name"),
+                p.get("value")))
+        if method == "environment/control/rest/removeenvproperty":
+            return _envelope(*st.removeenvproperty(
+                p.get("session"), p.get("envName"), p.get("name")))
+
+        # Wave 2: environment export (environment/export/rest/*).
+        if method == "environment/export/rest/exportenv":
+            return _envelope(*st.exportenv(
+                p.get("session"), p.get("envName")))
+        if method == "environment/export/rest/getexports":
+            return _envelope(*st.getexports(
+                p.get("session"), p.get("envName")))
+        if method == "environment/export/rest/downloadexport":
+            return _envelope(*st.downloadexport(
+                p.get("session"), p.get("envName"), p.get("id")))
+
+        # Wave 2: sessions & API tokens (users/authentication/rest/*).
+        if method == "users/authentication/rest/getsessions":
+            return _envelope(*st.getsessions(p.get("session")))
+        if method == "users/authentication/rest/gettokens":
+            return _envelope(*st.gettokens(p.get("session")))
+
         return _envelope(1, {"error": f"unknown method [{method}]"})
 
     @app.api_route(API_PREFIX + "{path:path}", methods=["GET", "POST"])

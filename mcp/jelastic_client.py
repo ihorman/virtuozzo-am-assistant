@@ -194,6 +194,11 @@ _ARCHIVE_SUFFIXES = (".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z",
                      ".war", ".jar", ".ear")
 
 
+def _plain(body: dict) -> dict:
+    """Response body without the ``result`` envelope (payload passthrough)."""
+    return {k: v for k, v in body.items() if k != "result"}
+
+
 def _archive_file_name(url: str) -> str:
     """Derive a safe ``fileName`` for a deploy URL (the live API wants one)."""
     name = urlparse(url).path.rsplit("/", 1)[-1]
@@ -1151,6 +1156,316 @@ class JelasticClient:
             params={"startTime": start_time, "endTime": end_time})
         return {"rows": body.get("array") or body.get("history") or [],
                 "total": body.get("total")}
+
+    # -- VCS projects (environment/deployment/rest/*) -------------------------
+    # The deployment family is the VCS surface used end to end (addrepo/
+    # deploy/update above); getprojects/getprojectinfo/removeproject complete
+    # the manage loop (A6). The /environment/vcs/rest/* family carries the
+    # same wire shape for these three calls on some stands.
+
+    async def vcs_projects(self, env_name: str) -> list:
+        """Registered VCS projects of an environment (``getprojects``)."""
+        body = await self._request("environment/deployment/rest/getprojects",
+                                   params={"envName": env_name})
+        return body.get("array") or body.get("projects") or []
+
+    async def vcs_project_info(self, env_name: str, project: str) -> dict:
+        """One VCS project's details (``getprojectinfo``)."""
+        return await self._request(
+            "environment/deployment/rest/getprojectinfo",
+            params={"envName": env_name, "project": project})
+
+    async def vcs_remove(self, env_name: str, project: str) -> dict:
+        """Remove a VCS project from its context (``removeproject``)."""
+        return await self._request(
+            "environment/deployment/rest/removeproject",
+            json_body={"envName": env_name, "project": project})
+
+    # -- custom SSL certificates (environment/binder/rest/*) ------------------
+
+    async def get_ssl(self, env_name: str) -> dict:
+        """Current SSL binding state of an environment (``getssl``)."""
+        body = await self._request("environment/binder/rest/getssl",
+                                   params={"envName": env_name})
+        node = body.get("object")
+        return node if isinstance(node, dict) else \
+            {k: v for k, v in body.items() if k != "result"}
+
+    async def get_ssl_certs(self, env_name: str) -> list:
+        """Custom certificates stored on the environment (``getsslcerts``)."""
+        body = await self._request("environment/binder/rest/getsslcerts",
+                                   params={"envName": env_name})
+        return body.get("array") or body.get("certificates") or \
+            body.get("certs") or []
+
+    async def add_ssl_cert(self, env_name: str, cert: str, key: str,
+                           intermediate: Optional[str] = None) -> dict:
+        """Store a custom certificate (``addsslcert``).
+
+        PEM material travels once, per call - it is never echoed back by the
+        tool layer.
+        """
+        return await self._request(
+            "environment/binder/rest/addsslcert",
+            json_body={"envName": env_name, "cert": cert, "key": key,
+                       "intermediate": intermediate})
+
+    async def bind_ssl_cert(self, env_name: str, ext_domain: str,
+                            cert: Optional[str] = None,
+                            key: Optional[str] = None,
+                            intermediate: Optional[str] = None) -> dict:
+        """Bind a custom certificate to an external domain (``bindsslcert``).
+
+        With ``cert``/``key`` the certificate is bound inline (the guide's
+        JSON form); without them the stored certificate for the domain is
+        bound.
+        """
+        return await self._request(
+            "environment/binder/rest/bindsslcert",
+            json_body={"envName": env_name, "extDomain": ext_domain,
+                       "cert": cert, "key": key,
+                       "intermediate": intermediate})
+
+    async def unbind_ssl_cert(self, env_name: str, ext_domain: str) -> dict:
+        """Unbind the custom certificate from a domain (``unbindsslcert``)."""
+        return await self._request(
+            "environment/binder/rest/unbindsslcert",
+            json_body={"envName": env_name, "extDomain": ext_domain})
+
+    # -- external IPs (environment/binder/rest/*) -----------------------------
+
+    async def attach_ext_ip(self, env_name: str, node_group: str) -> dict:
+        """Attach one external IP to a node group (``attachextip``)."""
+        body = await self._request(
+            "environment/binder/rest/attachextip",
+            json_body={"envName": env_name, "nodeGroup": node_group})
+        return _plain(body)
+
+    async def detach_ext_ip(self, env_name: str, node_group: str) -> dict:
+        """Detach one external IP from a node group (``detachextip``)."""
+        body = await self._request(
+            "environment/binder/rest/detachextip",
+            json_body={"envName": env_name, "nodeGroup": node_group})
+        return _plain(body)
+
+    async def set_ext_ip_count(self, env_name: str, node_group: str,
+                               count: int) -> dict:
+        """Set how many external IPs a node group holds (``setextipcount``)."""
+        body = await self._request(
+            "environment/binder/rest/setextipcount",
+            json_body={"envName": env_name, "nodeGroup": node_group,
+                       "count": count})
+        return _plain(body)
+
+    async def swap_ext_ips(self, src_env_name: str, dst_env_name: str) -> dict:
+        """Swap the external IPs of two environments (``swapextips``)."""
+        body = await self._request(
+            "environment/binder/rest/swapextips",
+            json_body={"srcEnvName": src_env_name,
+                       "dstEnvName": dst_env_name})
+        return _plain(body)
+
+    # -- container run config (environment/control/rest/*) --------------------
+    # Docker run config: env vars, volumes, entrypoint and run command - by
+    # node id or by node group (C2/C3). The *byid / *bygroup wire variants
+    # pick the target.
+
+    async def get_container_env_vars(self, env_name: str, *,
+                                     node_id: Optional[int] = None,
+                                     node_group: Optional[str] = None) -> dict:
+        if node_group:
+            body = await self._request(
+                "environment/control/rest/getcontainerenvvarsbygroup",
+                params={"envName": env_name, "nodeGroup": node_group})
+        else:
+            body = await self._request(
+                "environment/control/rest/getcontainerenvvars",
+                params={"envName": env_name,
+                        "nodeId": await self._resolve_node_id(env_name,
+                                                              node_id)})
+        return body.get("object") or body.get("vars") or {}
+
+    async def set_container_env_vars(self, env_name: str, variables: dict, *,
+                                     node_id: Optional[int] = None,
+                                     node_group: Optional[str] = None) -> dict:
+        """Replace/merge container env vars (``setcontainerenvvars[bygroup]``).
+
+        Verified live shape for the group form: ``data={"vars": {...}}``.
+        """
+        if node_group:
+            body = await self._request(
+                "environment/control/rest/setcontainerenvvarsbygroup",
+                json_body={"envName": env_name, "nodeGroup": node_group,
+                           "data": {"vars": variables}})
+        else:
+            body = await self._request(
+                "environment/control/rest/setcontainerenvvars",
+                json_body={"envName": env_name,
+                           "nodeId": await self._resolve_node_id(env_name,
+                                                                 node_id),
+                           "vars": variables})
+        return body.get("object") or body.get("vars") or {}
+
+    async def remove_container_env_var(self, env_name: str, name: str, *,
+                                       node_id: Optional[int] = None,
+                                       node_group: Optional[str] = None
+                                       ) -> dict:
+        body = await self._request(
+            "environment/control/rest/removecontainerenvvars",
+            json_body={"envName": env_name, "name": name,
+                       "nodeId": node_id, "nodeGroup": node_group})
+        return body.get("object") or body.get("vars") or {}
+
+    async def get_container_volumes(self, env_name: str, *,
+                                    node_id: Optional[int] = None,
+                                    node_group: Optional[str] = None) -> list:
+        if node_group:
+            body = await self._request(
+                "environment/control/rest/getcontainervolumesbygroup",
+                params={"envName": env_name, "nodeGroup": node_group})
+        else:
+            body = await self._request(
+                "environment/control/rest/getcontainervolumesbyid",
+                params={"envName": env_name,
+                        "nodeId": await self._resolve_node_id(env_name,
+                                                              node_id)})
+        return body.get("array") or body.get("volumes") or []
+
+    async def add_container_volume(self, env_name: str, path: str, *,
+                                   read_only: bool = False,
+                                   node_id: Optional[int] = None,
+                                   node_group: Optional[str] = None) -> dict:
+        if node_group:
+            return await self._request(
+                "environment/control/rest/addcontainervolumebygroup",
+                json_body={"envName": env_name, "nodeGroup": node_group,
+                           "path": path,
+                           "readOnly": self._bool(read_only)})
+        return await self._request(
+            "environment/control/rest/addcontainervolume",
+            json_body={"envName": env_name,
+                       "nodeId": await self._resolve_node_id(env_name,
+                                                             node_id),
+                       "path": path, "readOnly": self._bool(read_only)})
+
+    async def remove_container_volume(self, env_name: str, path: str, *,
+                                      node_id: Optional[int] = None,
+                                      node_group: Optional[str] = None
+                                      ) -> dict:
+        if node_group:
+            return await self._request(
+                "environment/control/rest/removecontainervolumebygroup",
+                json_body={"envName": env_name, "nodeGroup": node_group,
+                           "path": path})
+        return await self._request(
+            "environment/control/rest/removecontainervolume",
+            json_body={"envName": env_name,
+                       "nodeId": await self._resolve_node_id(env_name,
+                                                             node_id),
+                       "path": path})
+
+    async def get_container_run_config(self, env_name: str, *,
+                                       node_id: Optional[int] = None) -> dict:
+        """Full Docker run config of one node (``getcontainerrunconfig``)."""
+        body = await self._request(
+            "environment/control/rest/getcontainerrunconfig",
+            params={"envName": env_name,
+                    "nodeId": await self._resolve_node_id(env_name, node_id)})
+        node = body.get("object")
+        return node if isinstance(node, dict) else \
+            {k: v for k, v in body.items() if k != "result"}
+
+    async def set_container_entrypoint(self, env_name: str, entrypoint: str, *,
+                                       node_id: Optional[int] = None) -> dict:
+        body = await self._request(
+            "environment/control/rest/setcontainerentrypoint",
+            json_body={"envName": env_name,
+                       "nodeId": await self._resolve_node_id(env_name,
+                                                             node_id),
+                       "entryPoint": entrypoint})
+        return _plain(body)
+
+    async def set_container_run_cmd(self, env_name: str, cmd: str, *,
+                                    node_id: Optional[int] = None) -> dict:
+        body = await self._request(
+            "environment/control/rest/setcontainerruncmd",
+            json_body={"envName": env_name,
+                       "nodeId": await self._resolve_node_id(env_name,
+                                                             node_id),
+                       "cmd": cmd})
+        return _plain(body)
+
+    # -- environment properties (environment/control/rest/*) ------------------
+
+    async def get_env_property(self, env_name: str,
+                               name: Optional[str] = None) -> dict:
+        """One env property (``getenvproperty``); without ``name`` the
+        platform's property list (where the stand supports it)."""
+        body = await self._request("environment/control/rest/getenvproperty",
+                                   params={"envName": env_name, "name": name})
+        node = body.get("object")
+        return node if isinstance(node, dict) else \
+            {k: v for k, v in body.items() if k != "result"}
+
+    async def set_env_property(self, env_name: str, name: str, value: str
+                               ) -> dict:
+        """Set then apply an env property (``addenvproperty`` +
+        ``applyenvproperty`` - add stores it, apply takes it live)."""
+        added = await self._request(
+            "environment/control/rest/addenvproperty",
+            json_body={"envName": env_name, "name": name, "value": value})
+        applied = await self._request(
+            "environment/control/rest/applyenvproperty",
+            json_body={"envName": env_name, "name": name, "value": value})
+        return {"added": _plain(added), "applied": _plain(applied)}
+
+    async def remove_env_property(self, env_name: str, name: str) -> dict:
+        return await self._request(
+            "environment/control/rest/removeenvproperty",
+            json_body={"envName": env_name, "name": name})
+
+    # -- environment export (environment/export/rest/*) -----------------------
+
+    async def export_env(self, env_name: str) -> dict:
+        """Start an environment export (``exportenv``) - asynchronous."""
+        body = await self._request("environment/export/rest/exportenv",
+                                   params={"envName": env_name})
+        node = body.get("object")
+        return node if isinstance(node, dict) else \
+            {k: v for k, v in body.items() if k != "result"}
+
+    async def get_exports(self, env_name: str) -> list:
+        body = await self._request("environment/export/rest/getexports",
+                                   params={"envName": env_name})
+        return body.get("array") or body.get("exports") or []
+
+    async def download_export(self, env_name: str, export_id) -> dict:
+        """Download record for one export (``downloadexport``): the platform
+        answers with a file URL / size - never the bytes through JSON."""
+        body = await self._request(
+            "environment/export/rest/downloadexport",
+            params={"envName": env_name, "id": export_id})
+        return {"id": export_id,
+                "url": (body.get("fileUrl") or body.get("url")
+                        or body.get("downloadUrl") or body.get("href")),
+                "size": body.get("size"),
+                "raw": body}
+
+    # -- sessions & API tokens (users/authentication/rest/*) ------------------
+
+    async def get_sessions(self) -> list:
+        """Active sessions of the account (``getsessions``), read-only."""
+        body = await self._request("users/authentication/rest/getsessions")
+        return body.get("array") or body.get("sessions") or []
+
+    async def get_tokens(self) -> list:
+        """API tokens of the account (``gettokens``), read-only.
+
+        Token VALUES are secrets: the tool layer masks them, only metadata
+        (id, name, scopes, dates) is surfaced.
+        """
+        body = await self._request("users/authentication/rest/gettokens")
+        return body.get("array") or body.get("tokens") or []
 
     # -- observable-state polling -------------------------------------------
 

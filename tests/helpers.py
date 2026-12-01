@@ -17,6 +17,48 @@ def run(coro):
     return asyncio.run(coro)
 
 
+# --- wave 2 tool-class tests: execute_tool against the in-process mock -------
+
+def make_token(state) -> str:
+    """Sign in on the mock and return a live session token."""
+    code, payload = state.signin(state.config.login, state.config.password)
+    assert code == 0, payload
+    return payload["session"]
+
+
+def make_env(state, name: str = "w2-env") -> str:
+    """Create + settle an environment in the mock; returns the session
+    token (createenvironment needs one anyway)."""
+    token = make_token(state)
+    code, payload = state.createenvironment(token, {"shortdomain": name},
+                                            None)
+    assert code == 0, payload
+    time.sleep(TRANSITION + 0.02)
+    state.advance_all()
+    return token
+
+
+def loose_policy(**kwargs):
+    """SecurityPolicy without rate limits (per-test budget noise)."""
+    from mcp.security import SecurityPolicy
+
+    kwargs.setdefault("calls_per_min", 10 ** 6)
+    kwargs.setdefault("mutations_per_hour", 10 ** 6)
+    return SecurityPolicy(**kwargs)
+
+
+def call_tool(app, token: str, name: str, args: dict):
+    """execute_tool against the mock app; returns (payload, is_error)."""
+    import httpx
+
+    from mcp.tools import AuthConfig, execute_tool
+
+    auth = AuthConfig(host="https://mock.local", session=token)
+    return run(execute_tool(name, args, auth,
+                            transport=httpx.ASGITransport(app=app),
+                            poll_interval=0.01, policy=loose_policy()))
+
+
 def signin_raw(raw, state) -> str:
     """Sign in over REST and return the session token."""
     response = raw.post("/1.0/users/authentication/rest/signin",

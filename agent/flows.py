@@ -3139,6 +3139,396 @@ async def topology_set(ctx: FlowContext) -> None:
                      "payload": {}}])
 
 
+# --- wave 2 flows: VCS manage, custom SSL, external IPs, export -------------
+# Thin wizards on the wave 2 tools (docs/WORKPLAN-SCENARIOS.md A6, D4, D5,
+# E5): one question at a time, every question carries a default, the recap is
+# exact about targets, nothing mutates without Confirm.
+
+async def vcs_manage(ctx: FlowContext) -> None:
+    """VCS project manage (A6): pick env -> pick project -> action
+    (Update = pull + redeploy, the default / Remove) -> recap -> Confirm ->
+    run -> success card."""
+    env_name = await _resolve_env(
+        ctx, "Which environment has the VCS project?")
+    if not env_name:
+        return
+    listed = await ctx.run_tool("vcs_projects", {"env_name": env_name})
+    projects = ((listed.payload or {}).get("projects") or [])
+    labels = [str(p.get("context") or p.get("project") or "") for p in
+              projects if isinstance(p, dict)]
+    labels = [label for label in labels if label]
+    if not labels:
+        await ctx.say(f"`{env_name}` has no VCS project registered — "
+                      "`deploy_vcs` registers one, then I can manage it.")
+        return
+
+    project = str(ctx.params.get("project") or "").strip()
+    if project and project not in labels:
+        await ctx.say(f"There is no project `[{project}]` in `{env_name}` — "
+                      "let's pick from the registered ones.")
+        project = ""
+    if not project:
+        project = match_option(
+            await ctx.ask("Which project should I manage?", labels), labels)
+
+    action = str(ctx.params.get("action") or "").strip().lower()
+    if action not in ("update", "remove"):
+        answer, _is_default, _ = await _ask_with_default(
+            ctx, "What should I do with it?", "Update (pull + redeploy)",
+            ["Update (pull + redeploy)", "Remove project"])
+        action = "remove" if "remove" in answer.lower() else "update"
+
+    if action == "remove":
+        recap = (f"Remove the VCS project **{project}** from `{env_name}` — "
+                 f"the deployed files stay in place until overwritten.")
+        approved = await ctx.confirm(recap, actions=["remove VCS project"],
+                                     danger=True)
+        step_tool, step_args = "vcs_remove", {"env_name": env_name,
+                                              "project": project}
+    else:
+        recap = (f"Pull the latest revision of **{project}** in "
+                 f"`{env_name}` and redeploy it.")
+        approved = await ctx.confirm(recap, actions=["pull and redeploy"])
+        step_tool, step_args = "vcs_update", {"env_name": env_name,
+                                              "context": project}
+    if not approved:
+        await ctx.say("Cancelled — I changed nothing.")
+        return
+
+    out = await ctx.run_tool(step_tool, step_args, confirmed=True,
+                             progress="Working on the VCS project")
+    if not out.ok:
+        out, applied = await handle_failure(ctx, out, step_args=step_args,
+                                            retry_tool=step_tool)
+        if out is None or not out.ok:
+            return
+
+    body = (f"- Environment: `{env_name}`\n- Project: `{project}`\n\n"
+            + ("The project is removed." if action == "remove" else
+               "The latest revision is pulled and redeployed "
+               "(asynchronous) — `app_healthcheck` verifies the app."))
+    await ctx.card("success",
+                   "VCS project removed" if action == "remove"
+                   else "VCS project updated", body,
+                   [{"label": "Open dashboard",
+                     "url": f"{ctx.tools.auth.host}/", "action": "open_url",
+                     "payload": {}}])
+
+
+async def ssl_cert_install(ctx: FlowContext) -> None:
+    """Install a custom SSL certificate (D4): env -> domain -> PEM cert ->
+    PEM key -> optional chain (default: skip) -> recap -> Confirm ->
+    ssl_cert_set -> success card. The PEM material never appears in the
+    recap or cards."""
+    env_name = await _resolve_env(
+        ctx, "Which environment should the certificate secure?")
+    if not env_name:
+        return
+    info = await ctx.run_tool("env_info", {"env_name": env_name})
+    bound = [str(d.get("extDomain")) for d in
+             (((info.payload or {}).get("env") or {}).get("extDomains") or [])]
+    bound = [b for b in bound if b]
+
+    domain = _normalize_domain(str(ctx.params.get("ext_domain")
+                                   or ctx.params.get("domain") or ""))
+    if not domain:
+        domain = _normalize_domain(await ctx.ask(
+            "Which domain should the certificate secure?",
+            bound or ["app.example.com"], allow_free=True,
+            validate=lambda a: (None if _normalize_domain(a) else
+                                "Please give a valid domain name, e.g. "
+                                "`app.example.com`.")))
+
+    cert = str(ctx.params.get("cert") or "").strip()
+    if not cert:
+        cert = (await ctx.ask(
+            "Paste the PEM certificate (starts with "
+            "`-----BEGIN CERTIFICATE-----`):", allow_free=True,
+            validate=lambda a: (
+                None if "BEGIN" in a and "CERTIFICATE" in a else
+                "Please paste the full PEM certificate text."))).strip()
+    key = str(ctx.params.get("key") or "").strip()
+    if not key:
+        key = (await ctx.ask(
+            "Paste the PEM private key (starts with `-----BEGIN ... PRIVATE "
+            "KEY-----`):", allow_free=True,
+            validate=lambda a: (
+                None if "BEGIN" in a and "PRIVATE KEY" in a else
+                "Please paste the full PEM private key text."))).strip()
+
+    intermediate = str(ctx.params.get("intermediate") or "").strip()
+    if not intermediate:
+        answer, _is_default, _ = await _ask_with_default(
+            ctx, "Does the certificate come with an intermediate chain?",
+            "Skip (no chain)", ["Skip (no chain)", "Paste the chain"])
+        if "paste" in answer.lower():
+            intermediate = (await ctx.ask(
+                "Paste the PEM intermediate chain:", allow_free=True)).strip()
+
+    recap = (f"Store a custom SSL certificate and bind it to **{domain}** "
+             f"on `{env_name}` (intermediate chain: "
+             f"{'yes' if intermediate else 'no'}).")
+    approved = await ctx.confirm(recap, actions=["install certificate"])
+    if not approved:
+        await ctx.say("Cancelled — I changed nothing.")
+        return
+
+    step_args = {"env_name": env_name, "ext_domain": domain,
+                 "cert": cert, "key": key}
+    if intermediate:
+        step_args["intermediate"] = intermediate
+    out = await ctx.run_tool("ssl_cert_set", step_args, confirmed=True,
+                             progress="Storing and binding the certificate")
+    if not out.ok:
+        out, applied = await handle_failure(ctx, out, step_args=step_args,
+                                            retry_tool="ssl_cert_set")
+        if out is None or not out.ok:
+            return
+
+    body = (f"- Environment: `{env_name}`\n- Domain: `{domain}`\n\n"
+            "The custom certificate is stored and bound.")
+    await ctx.card("success", "Certificate installed", body,
+                   [{"label": "Open dashboard",
+                     "url": f"{ctx.tools.auth.host}/", "action": "open_url",
+                     "payload": {}}])
+
+
+async def ssl_cert_remove(ctx: FlowContext) -> None:
+    """Unbind a custom SSL certificate (D4): env -> domain (from the current
+    bindings) -> recap -> Confirm -> ssl_cert_remove -> success card."""
+    env_name = await _resolve_env(
+        ctx, "Which environment should I unbind the certificate from?")
+    if not env_name:
+        return
+    listed = await ctx.run_tool("ssl_cert_list", {"env_name": env_name})
+    payload = listed.payload or {}
+    bound = []
+    ssl = payload.get("ssl") or {}
+    if ssl.get("extDomain"):
+        bound.append(str(ssl.get("extDomain")))
+    for row in payload.get("certs") or []:
+        if isinstance(row, dict) and row.get("extDomain"):
+            name = str(row.get("extDomain"))
+            if name not in bound:
+                bound.append(name)
+
+    domain = _normalize_domain(str(ctx.params.get("ext_domain")
+                                   or ctx.params.get("domain") or ""))
+    if not domain:
+        domain = _normalize_domain(await ctx.ask(
+            "Which domain should stop using the custom certificate?",
+            bound or ["app.example.com"], allow_free=True,
+            validate=lambda a: (None if _normalize_domain(a) else
+                                "Please give a valid domain name, e.g. "
+                                "`app.example.com`.")))
+
+    recap = (f"Unbind the custom SSL certificate from **{domain}** on "
+             f"`{env_name}` — HTTPS on that domain stops working until "
+             f"another certificate is bound.")
+    approved = await ctx.confirm(recap, actions=["unbind certificate"],
+                                 danger=True)
+    if not approved:
+        await ctx.say("Cancelled — I changed nothing.")
+        return
+
+    step_args = {"env_name": env_name, "ext_domain": domain}
+    out = await ctx.run_tool("ssl_cert_remove", step_args, confirmed=True,
+                             progress="Unbinding the certificate")
+    if not out.ok:
+        out, applied = await handle_failure(ctx, out, step_args=step_args,
+                                            retry_tool="ssl_cert_remove")
+        if out is None or not out.ok:
+            return
+
+    body = (f"- Environment: `{env_name}`\n- Domain: `{domain}`\n\n"
+            "The custom certificate is unbound.")
+    await ctx.card("success", "Certificate unbound", body,
+                   [{"label": "Open dashboard",
+                     "url": f"{ctx.tools.auth.host}/", "action": "open_url",
+                     "payload": {}}])
+
+
+async def ext_ip_setup(ctx: FlowContext) -> None:
+    """External IPs on one node group (D5): env -> node group -> action
+    (Set count, the default / Attach one / Detach one) -> exact-target
+    recap -> Confirm -> run -> result card with the resulting IPs."""
+    env_name = await _resolve_env(
+        ctx, "Which environment should I manage the external IPs of?")
+    if not env_name:
+        return
+    node_group = str(ctx.params.get("node_group") or "").strip()
+    if not node_group:
+        info = await ctx.run_tool("env_info", {"env_name": env_name})
+        names = sorted({str(n.get("nodeGroup") or "cp") for n in
+                        (((info.payload or {}).get("env") or {})
+                         .get("nodes") or [])}) or ["cp"]
+        node_group = match_option(await ctx.ask(
+            "Which node group should hold the external IPs?", names), names)
+
+    action = str(ctx.params.get("action") or "").strip().lower()
+    if action not in ("set", "attach", "detach"):
+        answer, _is_default, _ = await _ask_with_default(
+            ctx, "What should I do with the external IPs?", "Set count",
+            ["Set count", "Attach one", "Detach one"])
+        lowered = answer.lower()
+        action = ("attach" if "attach" in lowered
+                  else "detach" if "detach" in lowered else "set")
+
+    if action == "set":
+        count_value = ctx.params.get("count")
+        if count_value is None:
+            answer, _is_default, _ = await _ask_with_default(
+                ctx, "How many external IPs should the group hold?", "1",
+                ["0", "1", "2", "3"])
+            count_value = answer.strip()
+        count = int(count_value) if str(count_value).strip().isdigit() else 1
+        recap = (f"Set the external IP count of node group **{node_group}** "
+                 f"in `{env_name}` to **{count}**.")
+        step_args = {"env_name": env_name, "node_group": node_group,
+                     "count": count}
+        step_tool = "ext_ip_set"
+        actions = ["set external IP count"]
+    elif action == "attach":
+        recap = (f"Attach one external IP to node group **{node_group}** in "
+                 f"`{env_name}`.")
+        step_args = {"env_name": env_name, "node_group": node_group}
+        step_tool = "ext_ip_attach"
+        actions = ["attach external IP"]
+    else:
+        recap = (f"Detach one external IP from node group **{node_group}** "
+                 f"in `{env_name}` — services on it stop being reachable "
+                 f"from the Internet.")
+        step_args = {"env_name": env_name, "node_group": node_group}
+        step_tool = "ext_ip_detach"
+        actions = ["detach external IP"]
+
+    approved = await ctx.confirm(recap, actions=actions,
+                                 danger=(action == "detach"))
+    if not approved:
+        await ctx.say("Cancelled — I changed nothing.")
+        return
+
+    out = await ctx.run_tool(step_tool, step_args, confirmed=True,
+                             progress="Working on the external IPs")
+    if not out.ok:
+        out, applied = await handle_failure(ctx, out, step_args=step_args,
+                                            retry_tool=step_tool)
+        if out is None or not out.ok:
+            return
+
+    ips = ((out.payload or {}).get("result") or {}).get("extIPs") or []
+    shown = ", ".join(f"`{ip}`" for ip in ips) or "none"
+    body = (f"- Environment: `{env_name}`\n"
+            f"- Node group: `{node_group}`\n"
+            f"- External IPs now: {shown}\n")
+    await ctx.card("success", "External IPs updated", body,
+                   [{"label": "Open dashboard",
+                     "url": f"{ctx.tools.auth.host}/", "action": "open_url",
+                     "payload": {}}])
+
+
+async def ext_ip_swap(ctx: FlowContext) -> None:
+    """Blue/green external IP swap (D5/D8): source env -> target env ->
+    exact-name recap -> Confirm -> ext_ip_swap -> result card."""
+    src = await _resolve_env(
+        ctx, "Which environment gives its external IPs away (blue)?",
+        param="src_env_name")
+    if not src:
+        return
+    dst = await _resolve_env(
+        ctx, "Which environment receives them (green)?",
+        param="dst_env_name")
+    if not dst:
+        return
+    if src == dst:
+        await ctx.say("The source and the target are the same environment — "
+                      "nothing to swap.")
+        return
+
+    recap = (f"Swap the external IPs of **`{src}`** and **`{dst}`** — "
+             f"traffic hitting those IPs moves to the other environment. "
+             f"This is the blue/green switch.")
+    approved = await ctx.confirm(recap, actions=["swap external IPs"],
+                                 danger=True)
+    if not approved:
+        await ctx.say("Cancelled — I changed nothing.")
+        return
+
+    step_args = {"src_env_name": src, "dst_env_name": dst}
+    out = await ctx.run_tool("ext_ip_swap", step_args, confirmed=True,
+                             progress="Swapping the external IPs")
+    if not out.ok:
+        out, applied = await handle_failure(ctx, out, step_args=step_args,
+                                            retry_tool="ext_ip_swap")
+        if out is None or not out.ok:
+            return
+
+    body = (f"- From: `{src}`\n- To: `{dst}`\n\n"
+            "The external IPs are swapped (asynchronous).")
+    await ctx.card("success", "External IPs swapped", body,
+                   [{"label": "Open dashboard",
+                     "url": f"{ctx.tools.auth.host}/", "action": "open_url",
+                     "payload": {}}])
+
+
+async def export_env(ctx: FlowContext) -> None:
+    """Environment export (E5): env -> recap -> Confirm -> env_export ->
+    watch env_getexports -> result card with a Download action."""
+    env_name = await _resolve_env(
+        ctx, "Which environment should I export?")
+    if not env_name:
+        return
+
+    recap = (f"Create a downloadable export archive of `{env_name}` — its "
+             f"whole configuration and data.")
+    approved = await ctx.confirm(recap, actions=["start export"])
+    if not approved:
+        await ctx.say("Cancelled — I changed nothing.")
+        return
+
+    out = await ctx.run_tool("env_export", {"env_name": env_name},
+                             confirmed=True, progress="Starting the export")
+    if not out.ok:
+        out, applied = await handle_failure(
+            ctx, out, step_args={"env_name": env_name},
+            retry_tool="env_export")
+        if out is None or not out.ok:
+            return
+
+    export_id = ((out.payload or {}).get("export") or {}).get("id")
+    record = None
+    for _attempt in range(3):
+        listed = await ctx.run_tool("env_getexports",
+                                    {"env_name": env_name})
+        rows = ((listed.payload or {}).get("exports") or [])
+        record = next((r for r in rows if isinstance(r, dict)
+                       and str(r.get("id")) == str(export_id)), None)
+        if record is not None:
+            break
+        await ctx.say("The platform is still packing the archive — "
+                      "checking once more…")
+    actions = []
+    if record is not None:
+        download = await ctx.run_tool("env_download", {
+            "env_name": env_name, "export_id": export_id})
+        url = ((download.payload or {}).get("url") or "")
+        if url:
+            actions.append({"label": "Download export", "url": url,
+                            "action": "open_url", "payload": {}})
+        size = (record or {}).get("size")
+        body = (f"- Environment: `{env_name}`\n"
+                f"- Export id: `{export_id}`\n"
+                + (f"- Size: {size} bytes\n" if size else "")
+                + "\n_The archive is ready._")
+        await ctx.card("success", "Export ready", body, actions)
+    else:
+        body = (f"- Environment: `{env_name}`\n"
+                f"- Export id: `{export_id}`\n\n"
+                "The platform is still building the archive. It will "
+                "appear in `env_getexports` when ready — nothing is lost.")
+        await ctx.card("info", "Export still running", body, actions)
+
+
 # --- dispatcher -------------------------------------------------------------
 
 FLOWS = {
@@ -3164,6 +3554,13 @@ FLOWS = {
     "close_port": close_port,
     "firewall_manage": firewall_manage,
     "restart": restart,
+    # wave 2 (docs/WORKPLAN-SCENARIOS.md A6, D4, D5, E5)
+    "vcs_manage": vcs_manage,
+    "ssl_cert_install": ssl_cert_install,
+    "ssl_cert_remove": ssl_cert_remove,
+    "ext_ip_setup": ext_ip_setup,
+    "ext_ip_swap": ext_ip_swap,
+    "export_env": export_env,
 }
 
 
