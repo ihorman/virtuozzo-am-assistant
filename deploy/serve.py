@@ -52,6 +52,25 @@ class CombinedApp:
 
         self.mcp_app = MCPServer().create_app()
         self.agent_app = _load_agent_app()
+        if self.agent_app is not None:
+            self._mount_ui(self.agent_app)
+
+    @staticmethod
+    def _mount_ui(agent_app) -> None:
+        """Serve the standalone web UI at /ui and redirect / there."""
+        from starlette.responses import RedirectResponse
+        from starlette.staticfiles import StaticFiles
+
+        web_dir = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "web")
+        if not os.path.isdir(web_dir):
+            return
+        agent_app.mount("/ui", StaticFiles(directory=web_dir, html=True))
+
+        async def _root_redirect():
+            return RedirectResponse("/ui/")
+
+        agent_app.add_api_route("/", _root_redirect, methods=["GET"])
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
