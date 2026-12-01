@@ -42,7 +42,10 @@ async def _collect_params(request: Request) -> dict:
             value = filename if filename is not None else value
             # Classic Jelastic carries structured params (env, nodes, vars) as
             # JSON strings inside form fields; decode objects/arrays.
-            if isinstance(value, str) and value[:1] in "[{":
+            # `jps` is exempt: it is RAW manifest text on the wire (a JSON
+            # manifest must stay a string so its exact bytes reach the
+            # manifest parser — faithful pitfall: tab/non-ASCII breaks it).
+            if isinstance(value, str) and key != "jps" and value[:1] in "[{":
                 try:
                     value = json.loads(value)
                 except ValueError:

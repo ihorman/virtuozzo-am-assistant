@@ -191,6 +191,67 @@ body.light .hero-sub,
   background-repeat: no-repeat;
 }
 
+/* ---------- proactive env strip (empty state; loads on panel open) ---- */
+
+.env-strip {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.015)),
+    var(--surface);
+  box-shadow: 0 10px 26px rgba(11, 18, 32, 0.18);
+  animation: enter 200ms ease-out;
+}
+
+.env-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 10.5px/1 var(--font-ui);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.env-strip-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.env-strip-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 7px 2px;
+}
+
+.env-strip-row + .env-strip-row { border-top: 1px solid var(--border); }
+
+.env-strip-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 12.5px/1.3 var(--font-ui);
+  color: var(--text);
+}
+
+.env-strip-note {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
 .suggestions {
   display: flex;
   flex-direction: column;

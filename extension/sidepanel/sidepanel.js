@@ -23,6 +23,9 @@
     envStatus: $("#env-status"),
     hostLabel: $("#host-label"),
     banner: $("#status-banner"),
+    envStrip: $("#env-strip"),
+    envStripList: $("#env-strip-list"),
+    envStripNote: $("#env-strip-note"),
   };
 
   const state = {
@@ -63,9 +66,15 @@
     const ctxReply = await rpc({ type: "get-context" });
     if (ctxReply.ok && ctxReply.context) applyContext(ctxReply.context);
 
+    /* proactive env strip: the assistant shows the environments by itself
+     * (no button, no clicks) the moment the panel opens */
+    loadEnvStrip();
+
     chrome.runtime.onMessage.addListener((message) => {
       if (message && message.type === "page-context" && message.context) {
         applyContext(message.context);
+        /* the dashboard context changed — keep the strip in sync */
+        scheduleEnvStrip();
       }
     });
   }
@@ -93,6 +102,134 @@
         /* keep */
       }
     }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* proactive env strip (GET /api/envs — no button, loads on open)     */
+  /* ---------------------------------------------------------------- */
+
+  /* status word -> [badge label, pill class]; the dot mirrors the pill */
+  const ENV_STATUS_BADGES = {
+    running: ["Running", "ok", ""],
+    sleep: ["Sleeping", "warn", "warn"],
+    sleeping: ["Sleeping", "warn", "warn"],
+    stopped: ["Stopped", "muted", "muted"],
+    creating: ["Creating", "muted", "muted"],
+    starting: ["Starting", "muted", "muted"],
+    stopping: ["Stopping", "muted", "muted"],
+    deleting: ["Deleting", "muted", "muted"],
+  };
+
+  let envStripTimer = null;
+
+  function scheduleEnvStrip() {
+    /* context bursts (page mutations) coalesce into one refresh */
+    if (envStripTimer) clearTimeout(envStripTimer);
+    envStripTimer = setTimeout(() => {
+      envStripTimer = null;
+      loadEnvStrip();
+    }, 600);
+  }
+
+  function hideEnvStrip() {
+    if (el.envStrip) el.envStrip.hidden = true;
+  }
+
+  function showEnvStripNote(message) {
+    if (!el.envStrip) return;
+    el.envStripList.innerHTML = "";
+    el.envStripNote.textContent = message;
+    el.envStripNote.hidden = false;
+    el.envStrip.hidden = false;
+  }
+
+  function renderEnvStrip(envs) {
+    if (!envs.length) {
+      hideEnvStrip();          // nothing to show yet — hero + chips stand alone
+      return;
+    }
+    el.envStripNote.hidden = true;
+    el.envStripList.innerHTML = "";
+    for (const env of envs) {
+      const status = String(env.status || "unknown").toLowerCase();
+      const badge = ENV_STATUS_BADGES[status] ||
+        [status ? status[0].toUpperCase() + status.slice(1) : "Unknown",
+         "muted", "muted"];
+      const name = env.display_name || env.env_name || "";
+      const row = document.createElement("li");
+      row.className = "env-strip-row";
+      row.title = [env.env_name, env.domain].filter(Boolean).join(" · ");
+
+      const dot = document.createElement("span");
+      dot.className = "status-dot" + (badge[2] ? " " + badge[2] : "");
+      dot.title = status;
+
+      const label = document.createElement("code");
+      label.className = "env-strip-name";
+      label.textContent = name;
+
+      const pill = document.createElement("span");
+      pill.className = "pill " + badge[1];
+      pill.textContent = badge[0];
+
+      row.appendChild(dot);
+      row.appendChild(label);
+      row.appendChild(pill);
+      el.envStripList.appendChild(row);
+    }
+    el.envStrip.hidden = false;
+  }
+
+  function loadEnvStrip() {
+    if (!el.envStrip) return;
+    const port = chrome.runtime.connect({ name: "fetch-proxy" });
+    const requestId = "envs-" + Date.now();
+    let text = "";
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      try { port.disconnect(); } catch (_err) { /* ignore */ }
+    };
+    port.onDisconnect.addListener(() => {
+      if (done) return;
+      done = true;
+      /* error doctrine: a failed /api/envs is never silent */
+      showEnvStripNote("Could not load your environments — try again in a moment.");
+    });
+    port.onMessage.addListener((message) => {
+      if (!message || message.id !== requestId || done) return;
+      if (message.type === "chunk") {
+        text += message.text || "";
+        return;
+      }
+      if (message.type === "error") {
+        finish();
+        showEnvStripNote("Could not load your environments — try again in a moment.");
+        return;
+      }
+      if (message.type !== "end") return;
+      finish();
+      let data = null;
+      try { data = JSON.parse(text); } catch (_err) { /* keep null */ }
+      const code = data && data.code;
+      if (message.status === 401 ||
+          ["no_credentials", "session_expired", "auth_failed"].includes(code)) {
+        /* graceful hide when there is no session */
+        hideEnvStrip();
+        return;
+      }
+      if (message.status >= 400 || !data || !Array.isArray(data.environments)) {
+        showEnvStripNote("Could not load your environments — try again in a moment.");
+        return;
+      }
+      renderEnvStrip(data.environments);
+    });
+    port.postMessage({
+      id: requestId,
+      url: state.agentUrl + "/api/envs",
+      method: "GET",
+    });
   }
 
   /* ---------------------------------------------------------------- */

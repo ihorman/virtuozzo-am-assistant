@@ -33,6 +33,16 @@
 
   <main id="messages">
     <section id="empty-state">
+      <div class="env-strip" id="env-strip" hidden>
+        <div class="env-strip-head">
+          <svg class="chip-icon" width="14" height="14" viewBox="0 0 24 24" fill="none"
+               stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+               stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01"/><path d="M6 17h.01"/></svg>
+          <span>Your environments</span>
+        </div>
+        <ul class="env-strip-list" id="env-strip-list"></ul>
+        <div class="env-strip-note" id="env-strip-note" hidden></div>
+      </div>
       <h1 class="hero">What are we doing today?</h1>
       <p class="hero-sub">Deploy, tune or fix anything on your platform. One question at a time — nothing changes without your OK.</p>
       <div class="suggestions" id="suggestions">

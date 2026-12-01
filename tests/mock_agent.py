@@ -416,6 +416,28 @@ def create_mock_agent() -> FastAPI:
         conv.resolve(dict(body))
         return {"ok": True, "kind": kind}
 
+    @app.get("/api/envs")
+    async def envs(request: Request):
+        """Proactive env list for the panel strip (same auth contract as chat)."""
+        if not request.headers.get("X-Jelastic-Session") or \
+                not request.headers.get("X-Jelastic-Host"):
+            return JSONResponse(
+                {"code": "no_credentials",
+                 "message": "X-Jelastic-Host and X-Jelastic-Session headers are required"},
+                status_code=401)
+        if request.headers.get("X-Jelastic-Session") == "envs-broken":
+            # error-doctrine fixture: the panel must show a muted note, never silence
+            return JSONResponse(
+                {"code": "platform_error",
+                 "message": "the platform did not return your environment list"},
+                status_code=502)
+        return {"environments": [
+            {"env_name": "my-demo-env", "domain": "my-demo-env.example.com",
+             "status": "running", "display_name": "My Demo Env"},
+            {"env_name": "staging-php", "domain": "staging-php.example.com",
+             "status": "sleep", "display_name": "Staging PHP"},
+        ], "count": 2}
+
     @app.get("/api/context")
     async def context(request: Request):
         conv = get_conv(request.query_params.get("conversation_id"))

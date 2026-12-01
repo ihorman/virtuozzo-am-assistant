@@ -595,6 +595,68 @@ def test_missing_session_shows_error_card_not_silence(browser, agent_server):
                          has_text="Open Settings").count() == 1
     # the turn settled: the input accepts new messages again
     assert panel.locator("#input").is_enabled()
+    # no session: the proactive env strip hides gracefully (not an error note)
+    panel.wait_for_timeout(500)   # let the /api/envs round trip settle
+    assert panel.locator("#env-strip").is_hidden()
+    panel.close()
+
+
+# --------------------------------------------------------------------- #
+# 4e. proactive env strip (no button — the panel shows envs by itself)   #
+# --------------------------------------------------------------------- #
+
+def test_env_strip_renders_proactively(browser, agent_server):
+    """The empty state carries an env status strip the moment the panel
+    opens — no button, no clicks (user: 'why not show them right away?')."""
+    web = browser()
+    configure_agent(web, agent_server)
+    panel = open_sidepanel(web)
+    panel.wait_for_selector(".hero")
+
+    strip = panel.locator("#env-strip")
+    wait_until(lambda: strip.is_visible(),
+               message="#env-strip visible on panel open")
+    rows = strip.locator(".env-strip-row")
+    wait_until(lambda: rows.count() == 2, message="2 environment rows")
+    assert "My Demo Env" in rows.nth(0).inner_text()
+    assert "Running" in rows.nth(0).inner_text()
+    assert "Staging PHP" in rows.nth(1).inner_text()
+    assert "Sleeping" in rows.nth(1).inner_text()
+    # status dot + badge per row (monochrome icon set — no emoji)
+    assert rows.nth(0).locator(".status-dot").count() == 1
+    assert rows.nth(0).locator(".pill.ok").count() == 1
+    assert rows.nth(1).locator(".status-dot.warn").count() == 1
+    assert rows.nth(1).locator(".pill.warn").count() == 1
+    assert strip.locator("svg").count() >= 1
+
+    # hero + suggestion chips stay below the strip
+    assert panel.locator(".hero").is_visible()
+    assert panel.locator(".chip.suggestion").count() >= 4
+    shot(panel, "env-strip-dark")
+    panel.close()
+
+
+def test_env_strip_failure_is_never_silent(browser, agent_server):
+    """Error doctrine: a failed /api/envs leaves a one-line muted note —
+    the strip never dies silently and never blocks the hero/chips."""
+    web = browser()
+    page = web.page_for("options/options.html", viewport={"width": 900, "height": 800})
+    page.evaluate(
+        """url => Promise.all([
+            chrome.storage.sync.set({ agentUrl: url, panelHost: "https://panel.example.com" }),
+            chrome.storage.local.set({ sessionToken: "envs-broken" }),
+        ])""", agent_server)
+    page.close()
+
+    panel = open_sidepanel(web)
+    panel.wait_for_selector(".hero")
+    note = panel.locator("#env-strip-note")
+    wait_until(lambda: note.is_visible(),
+               message="#env-strip-note shown on /api/envs failure")
+    assert note.inner_text().strip()          # one-line muted note, not silence
+    assert panel.locator(".env-strip-row").count() == 0
+    assert panel.locator(".hero").is_visible()
+    shot(panel, "env-strip-error-dark")
     panel.close()
 
 

@@ -44,6 +44,20 @@ or `{"conversation_id": "...", "confirm_id": "...", "approved": true|false}`.
 
 Rejected confirmations cancel the mutation and the agent narrates the abort.
 
+### `GET /api/envs`
+
+Proactive environment list for the panel env status strip (loaded on panel
+open — no user action needed). Auth preflight exactly as `POST /api/chat`
+(missing credentials -> 401 `no_credentials`; dead session -> 401
+`session_expired`/`auth_failed` before the listing runs).
+
+Response: `{"environments": [{"env_name": "...", "domain": "...",
+"status": "running|sleep|stopped|...", "display_name": "..."}], "count": N}`.
+
+A failed listing leaves as contract JSON (`platform_error` 502) — never
+silent. The panel hides the strip when there is no session and shows a
+one-line muted note on any other failure.
+
 ### `GET /api/context`
 
 Echoes the last `X-Vap-Context` for the conversation; used by the UI to show

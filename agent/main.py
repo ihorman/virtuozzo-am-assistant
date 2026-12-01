@@ -4,6 +4,8 @@ Routes:
 - ``POST /api/chat``   — SSE stream (events exactly per the frozen contract)
 - ``POST /api/answer`` — resolves a paused ``ask_user`` / ``confirm_action``
   or a clicked card action (additive v1.2 answer shape, see agent/README.md)
+- ``GET /api/envs``    — proactive environment list for the panel env strip
+  (compact ``env_name``/``domain``/``status``/``display_name`` rows)
 - ``GET /api/context`` — echo of the last ``X-Vap-Context``
 - ``GET /api/audit``   — mutation audit trail for the conversation
 - ``GET /healthz``     — liveness + LLM configured (never echoes secrets)
@@ -31,7 +33,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from mcp.jelastic_client import (AuthFailedError, JelasticClient,
                                  JelasticError, SessionExpiredError)
-from mcp.tools import AuthConfig, NoCredentialsError
+from mcp.tools import AuthConfig, NoCredentialsError, execute_tool
 
 from .config import Settings
 from .conversation import AnswerMismatch, ConversationRegistry
@@ -61,6 +63,23 @@ async def default_verifier(url: str, timeout: float = 10.0) -> dict:
 
 def _error(code: str, message: str, status: int) -> JSONResponse:
     return JSONResponse({"code": code, "message": message}, status_code=status)
+
+
+#: numeric platform status codes -> stable lowercase words (live wire shapes
+#: carry either a ``statusName`` or a numeric ``status``)
+_STATUS_WORDS = {0: "stopped", 1: "running", 2: "sleep", 3: "creating",
+                 4: "deleting", 5: "starting", 6: "stopping", 7: "sleeping"}
+
+
+def _status_word(env: dict) -> str:
+    """One lowercase status word per env (``running``/``sleep``/``stopped``…)."""
+    name = env.get("statusName")
+    if isinstance(name, str) and name and not name.startswith("status_"):
+        return name.lower()
+    status = env.get("status")
+    if isinstance(status, int) and not isinstance(status, bool):
+        return _STATUS_WORDS.get(status, f"status_{status}")
+    return "unknown"
 
 
 def create_app(settings: Optional[Settings] = None, *,
@@ -294,6 +313,51 @@ def create_app(settings: Optional[Settings] = None, *,
         except AnswerMismatch as exc:
             return _error("bad_request", str(exc), 400)
         return {"ok": True, "kind": kind}
+
+    @app.get("/api/envs")
+    async def get_envs(request: Request):
+        """Proactive environment list for the panel env status strip.
+
+        Same auth preflight as ``POST /api/chat`` (credentials -> session),
+        then the ``envs_list`` tool path. Compact rows only; every failure
+        leaves as contract JSON — never silent.
+        """
+        try:
+            auth = AuthConfig.from_headers(request.headers)
+        except NoCredentialsError as exc:
+            return _error("no_credentials", str(exc), 401)
+        session_issue = await _check_session(auth)
+        if session_issue is not None:
+            code, message, status = session_issue
+            return _error(code, message, status)
+
+        payload, is_error = await execute_tool(
+            "envs_list", {}, auth, transport=transport,
+            timeout=settings.tool_timeout,
+            poll_interval=settings.poll_interval)
+        if is_error:
+            message = "the platform did not return your environment list"
+            error = payload.get("error") if isinstance(payload, dict) else None
+            if isinstance(error, dict) and error.get("message"):
+                message = str(error["message"])
+            elif isinstance(error, str) and error:
+                message = error
+            return _error("platform_error", message, 502)
+
+        environments = []
+        for env in (payload.get("environments") or []):
+            if not isinstance(env, dict):
+                continue
+            env_name = str(env.get("envName") or env.get("name") or "")
+            if not env_name:
+                continue
+            environments.append({
+                "env_name": env_name,
+                "domain": str(env.get("domain") or ""),
+                "status": _status_word(env),
+                "display_name": str(env.get("displayName") or env_name),
+            })
+        return {"environments": environments, "count": len(environments)}
 
     @app.get("/api/context")
     async def get_context(request: Request):
