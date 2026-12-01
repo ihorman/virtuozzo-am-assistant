@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from typing import Callable, Optional, Sequence, Tuple
 
 from .context import FlowContext, match_option
@@ -451,6 +452,45 @@ async def security_review(ctx: FlowContext, env_name: str, *,
                           "later from the dashboard.")
 
 
+# --- async wait helper ------------------------------------------------------
+
+async def _async_wait_done(ctx: FlowContext, out: ToolOutcome,
+                           wait_args: dict, what: str) -> bool:
+    """Async platform work (create / deploy / clone / db node) ends THREE
+    ways: done, still running, or FAILED. A failure must never hide behind
+    "still starting up" (user report: the platform failed the creation while
+    the widget kept waiting silently and never offered to investigate).
+
+    ``wait_args`` is the op_result argument set used for the wait — "Retry
+    the step" on the error card re-runs exactly that wait.
+    Returns True when the caller may continue with the flow."""
+    if out.ok and (out.payload or {}).get("status") == "done":
+        return True
+
+    env_name = str(wait_args.get("env_name") or "")
+    probe = await ctx.run_tool("env_info", {"env_name": env_name})
+    status = ""
+    detail = ""
+    if probe.ok:
+        env = (probe.payload or {}).get("env") or {}
+        status = str(env.get("statusName") or "").lower()
+        detail = str(env.get("error") or "")
+    failed = (not probe.ok) or bool(detail) or \
+        status in ("failed", "error", "removed")
+
+    if not failed:
+        await ctx.say(f"It looks like **{what}** is still in progress — "
+                      "ask me to check in a moment.")
+        return False
+
+    reason = (probe.summary if not probe.ok else detail) or out.summary
+    await ctx.say(f"The platform reports that **{what}** failed: {reason}")
+    failed_out = replace(out, ok=False, summary=f"{what} failed: {reason}")
+    retried, _applied = await handle_failure(
+        ctx, failed_out, step_args=dict(wait_args), retry_tool="op_result")
+    return bool(retried and retried.ok)
+
+
 # --- flow 1: deploy app -----------------------------------------------------
 
 async def deploy_app(ctx: FlowContext) -> None:
@@ -658,12 +698,12 @@ async def deploy_app(ctx: FlowContext) -> None:
             if out is None or not out.ok:
                 return
             env_name = applied.get("env_name", env_name)
-        out = await ctx.run_tool("op_result", {
-            "env_name": env_name, "op": "status", "target": ["running"],
-            "timeout": 60}, progress="Waiting for the environment to start")
-        if not out.ok or out.payload.get("status") != "done":
-            await ctx.say("The environment is still starting up. I will "
-                          "stop here -- ask me to continue in a moment.")
+        wait_args = {"env_name": env_name, "op": "status",
+                     "target": ["running"], "timeout": 60}
+        out = await ctx.run_tool("op_result", dict(wait_args),
+                                 progress="Waiting for the environment to start")
+        if not await _async_wait_done(ctx, out, wait_args,
+                                      "creating the environment"):
             return
 
     # deploy the application (tiered routes) -------------------------------
@@ -712,9 +752,14 @@ async def deploy_app(ctx: FlowContext) -> None:
 
     # verify: node readiness -> curl -> did-it-start healthcheck ------------
     if source in ("git", "archive") and tier >= 2:
-        await ctx.run_tool("op_result", {
+        node_out = await ctx.run_tool("op_result", {
             "env_name": env_name, "op": "nodes_ready", "timeout": 60},
             progress="Waiting for the application node")
+        if not await _async_wait_done(
+                ctx, node_out, {"env_name": env_name, "op": "nodes_ready",
+                                "timeout": 60},
+                "provisioning the application node"):
+            return
     scheme = "https" if ssl else "http"
     app_url = f"{scheme}://{domain}/" if domain else ""
     if app_url:
@@ -834,9 +879,10 @@ async def create_environment(ctx: FlowContext) -> None:
     out = await ctx.run_tool("op_result", {
         "env_name": env_name, "op": "status", "target": ["running"],
         "timeout": 60}, progress="Waiting for the environment to start")
-    if not out.ok or out.payload.get("status") != "done":
-        await ctx.say("The environment is still starting up — ask me to "
-                      "check in a moment.")
+    if not await _async_wait_done(
+            ctx, out, {"env_name": env_name, "op": "status",
+                       "target": ["running"], "timeout": 60},
+            "creating the environment"):
         return
 
     info = await ctx.run_tool("env_info", {"env_name": env_name})
@@ -926,9 +972,9 @@ async def db_add(ctx: FlowContext) -> None:
     out = await ctx.run_tool("op_result", {
         "env_name": env_name, "op": "nodes_ready", "timeout": 60},
         progress="Waiting for the database node")
-    if not out.ok or out.payload.get("status") != "done":
-        await ctx.say("The database node is still being provisioned — "
-                      "ask me to check in a moment.")
+    if not await _async_wait_done(
+            ctx, out, {"env_name": env_name, "op": "nodes_ready",
+                       "timeout": 60}, "provisioning the database node"):
         return
 
     info = await ctx.run_tool("env_info", {"env_name": env_name})
@@ -1400,9 +1446,10 @@ async def clone_env(ctx: FlowContext) -> None:
     ready = await ctx.run_tool("op_result", {
         "env_name": new_name, "op": "status", "target": ["running"],
         "timeout": 60}, progress="Waiting for the clone to start")
-    if not ready.ok or ready.payload.get("status") != "done":
-        await ctx.say(f"The clone `{new_name}` is still being assembled — "
-                      "ask me to check in a moment.")
+    if not await _async_wait_done(
+            ctx, ready, {"env_name": new_name, "op": "status",
+                         "target": ["running"], "timeout": 60},
+            f"assembling the clone `{new_name}`"):
         return
     info = await ctx.run_tool("env_info", {"env_name": new_name})
     domain = str(((info.payload or {}).get("env") or {}).get("domain") or "")
