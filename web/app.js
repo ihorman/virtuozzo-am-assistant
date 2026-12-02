@@ -34,6 +34,74 @@
   $("#btn-rail-settings").addEventListener("click", openSettings);
   $("#set-save").addEventListener("click", saveSettings);
   $("#set-cancel").addEventListener("click", () => { modal.hidden = true; });
+
+  /* ---------- SSO: the session comes from the browser, never by hand ---- */
+
+  function b64url(bytes) {
+    return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+      .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  async function ssoLogin() {
+    const platform = (setPlatform.value.trim() ||
+                      "https://app.vhc.virtuozzo.com").replace(/\/+$/, "");
+    const redirectUri = window.location.origin + window.location.pathname;
+    const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    const challenge = b64url(await crypto.subtle.digest(
+      "SHA-256", new TextEncoder().encode(verifier)));
+    const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
+    sessionStorage.setItem("vap.sso", JSON.stringify(
+      { verifier, state, platform, redirectUri }));
+    const auth = "https://auth.vhc.virtuozzo.com/realms/platform" +
+                 "/protocol/openid-connect/auth";
+    const qs = new URLSearchParams({
+      client_id: "platform-public-client",
+      redirect_uri: redirectUri,
+      response_type: "code",
+      scope: "openid",
+      state: state,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+    });
+    window.location.href = auth + "?" + qs.toString();
+  }
+
+  $("#set-sso").addEventListener("click", ssoLogin);
+
+  async function handleSsoCallback() {
+    const params = new URLSearchParams(window.location.search);
+    let saved = null;
+    try { saved = JSON.parse(sessionStorage.getItem("vap.sso") || "null"); }
+    catch (_err) { saved = null; }
+    if (!params.get("code") || !saved || params.get("state") !== saved.state) {
+      return false;
+    }
+    sessionStorage.removeItem("vap.sso");
+    const base = window.location.pathname.replace(/\/ui\/?$/, "");
+    try {
+      const response = await fetch(base + "/api/session/exchange", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: params.get("code"),
+          code_verifier: saved.verifier,
+          redirect_uri: saved.redirectUri,
+          host: saved.platform,
+        }),
+      });
+      const data = await response.json();
+      if (data.session) {
+        await chrome.storage.local.set({ sessionToken: data.session });
+        await chrome.storage.sync.set({ panelHost: saved.platform });
+        history.replaceState(null, "", window.location.pathname);
+        return true;
+      }
+      window.alert("Sign-in failed: " + (data.message || "unknown error"));
+    } catch (_err) {
+      window.alert("Sign-in failed: the assistant service is unreachable");
+    }
+    return false;
+  }
   modal.addEventListener("click", (event) => {
     if (event.target === modal) modal.hidden = true;
   });
@@ -146,8 +214,9 @@
       document.title = "Assistant";
     }
     await updateHostLabel();
+    const signedIn = await handleSsoCallback();
     const { sessionToken } = await chrome.storage.local.get("sessionToken");
-    if (!sessionToken) {
+    if (!sessionToken && !signedIn) {
       openSettings();
     } else {
       refreshEnvs();

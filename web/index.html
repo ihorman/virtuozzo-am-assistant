@@ -115,8 +115,15 @@
   <div class="modal-backdrop" id="settings-modal" hidden>
     <div class="modal" role="dialog" aria-label="Platform settings">
       <div class="modal-title">Connect your platform</div>
-      <div class="modal-sub">The assistant acts with your own permissions. The session token stays in this browser.</div>
-      <label class="field">
+      <div class="modal-sub">Sign in with your platform account — the session is picked up from the browser, nothing to paste.</div>
+      <button class="rail-btn primary" id="set-sso">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="1.8" stroke-linecap="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>
+        Sign in with Virtuozzo SSO
+      </button>
+      <details class="modal-details">
+        <summary>Manual session token (fallback)</summary>
+        <label class="field">
         <span>Platform URL</span>
         <input id="set-platform" type="text" spellcheck="false"
                placeholder="https://app.vhc.virtuozzo.com">
@@ -126,6 +133,7 @@
         <input id="set-token" type="password" spellcheck="false"
                placeholder="paste the session from your dashboard">
       </label>
+      </details>
       <div class="modal-actions">
         <button class="rail-btn ghost" id="set-cancel">Later</button>
         <button class="rail-btn primary" id="set-save">Connect</button>

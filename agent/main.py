@@ -279,6 +279,55 @@ def create_app(settings: Optional[Settings] = None, *,
                      "X-Accel-Buffering": "no",
                      "X-Conversation-Id": conv.id})
 
+    @app.post("/api/session/exchange")
+    async def session_exchange(request: Request):
+        """Trade an SSO authorization code for a platform session.
+
+        The web UI signs in through the platform's own Keycloak realm (PKCE);
+        no token is ever typed by hand. The code exchange and the
+        signin-by-token call both happen here, server-side."""
+        try:
+            body = await request.json()
+        except ValueError:
+            return _error("bad_request", "request body must be JSON", 400)
+        code = str(body.get("code") or "")
+        verifier = str(body.get("code_verifier") or "")
+        redirect_uri = str(body.get("redirect_uri") or "")
+        platform_host = str(body.get("host") or "https://app.vhc.virtuozzo.com")
+        auth_host = str(body.get("auth_host") or "https://auth.vhc.virtuozzo.com")
+        realm = str(body.get("realm") or "platform")
+        client_id = str(body.get("client_id") or "platform-public-client")
+        if not code or not verifier or not redirect_uri:
+            return _error("bad_request",
+                          "code, code_verifier and redirect_uri are required",
+                          400)
+        async with httpx.AsyncClient(timeout=settings.tool_timeout,
+                                     transport=transport) as client:
+            token_resp = await client.post(
+                f"{auth_host}/realms/{realm}/protocol/openid-connect/token",
+                data={"grant_type": "authorization_code", "code": code,
+                      "redirect_uri": redirect_uri,
+                      "client_id": client_id, "code_verifier": verifier})
+            if token_resp.status_code != 200:
+                return _error("sso_exchange_failed",
+                              "the identity provider refused the code "
+                              "(expired?) - sign in again", 401)
+            access = (token_resp.json() or {}).get("access_token") or ""
+            if not access:
+                return _error("sso_exchange_failed",
+                              "no access token from the identity provider",
+                              401)
+            sign_resp = await client.post(
+                f"{platform_host}/1.0/users/sso/rest/signinbytoken",
+                data={"token": access})
+            payload = sign_resp.json() if sign_resp.status_code == 200 else {}
+            session = payload.get("session") or ""
+            if not session:
+                return _error("sso_exchange_failed",
+                              "the platform did not accept the SSO token",
+                              401)
+        return JSONResponse({"session": session, "host": platform_host})
+
     @app.post("/api/answer")
     async def answer(request: Request):
         try:

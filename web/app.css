@@ -222,6 +222,14 @@ body {
 }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
 
+.modal-details { margin-top: 2px; }
+.modal-details summary {
+  cursor: pointer; font-size: 11px; color: var(--ink-soft);
+  letter-spacing: 0.04em; text-transform: uppercase;
+}
+.modal-details .field { margin-top: 10px; }
+#set-sso { width: 100%; padding: 12px 14px; }
+
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes rise { from { opacity: 0; transform: translateY(10px) scale(0.98); } }
 
