@@ -130,8 +130,10 @@ Rules:
   automatic fix when one exists.
 """
 
-#: fenced block: ```vap ... ``` (or ```vap-action ... ```)
+#: fenced block: ```vap ... ``` (or ```vap-action ... ``` - the strict form)
 _BLOCK_RE = re.compile(r"```vap(?:-action)?\s*\n(.*?)```", re.DOTALL)
+#: any fenced block (```json, ```...): soft candidate for a directive
+_ANY_BLOCK_RE = re.compile(r"```[a-zA-Z0-9_-]*\s*\n(.*?)```", re.DOTALL)
 #: single-line fallback: VAP_ACTION: {...}
 _LINE_RE = re.compile(r"^\s*VAP_ACTION:\s*(\{.*\})\s*$", re.MULTILINE)
 
@@ -161,15 +163,53 @@ class DirectiveError(ValueError):
     """The model emitted a directive block that does not parse."""
 
 
+def _try_directive_json(raw: str) -> Optional[dict]:
+    """Return the dict when ``raw`` parses into a directive object."""
+    try:
+        parsed = json.loads(raw.strip())
+    except ValueError:
+        return None
+    if isinstance(parsed, dict) and isinstance(parsed.get("action"), str):
+        return parsed
+    return None
+
+
+def _embedded_directive(text: str) -> Optional[Tuple[dict, int, int]]:
+    """Find a balanced-brace JSON object carrying an [action] key.
+
+    Models sometimes paste the directive into the prose or into a plain json
+    fence (user report: the raw JSON was rendered to the user as a code block
+    and the flow never started). Braces inside JSON strings are rare in tool
+    args; a mismatched brace simply yields no match."""
+    index = text.find('{"action"')
+    while index != -1:
+        depth = 0
+        for pos in range(index, len(text)):
+            char = text[pos]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    candidate = _try_directive_json(text[index:pos + 1])
+                    if candidate is not None:
+                        return candidate, index, pos + 1
+                    break
+        index = text.find('{"action"', index + 1)
+    return None
+
+
 def parse_directive(text: str) -> Tuple[str, Optional[dict]]:
     """Split an LLM reply into ``(narration, directive)``.
 
     ``directive`` is ``None`` when the reply carries no action block. The
     narration has the block removed so raw JSON never reaches the user.
-    A block that does not parse raises :class:`DirectiveError` (the caller
-    turns it into a recoverable error, never a crash).
+    A strict ```vap block that does not parse raises :class:`DirectiveError`
+    (the caller turns it into a recoverable error, never a crash); softer
+    candidates (json fences, embedded objects) are only used when valid.
     """
     raw_block: Optional[str] = None
+    narration = text
     match = _BLOCK_RE.search(text)
     if match:
         raw_block = match.group(1)
@@ -179,18 +219,33 @@ def parse_directive(text: str) -> Tuple[str, Optional[dict]]:
         if match:
             raw_block = match.group(1)
             narration = (text[:match.start()] + text[match.end():]).strip()
-        else:
-            return _directive_from_tag(text)
 
-    try:
-        directive = json.loads(raw_block or "")
-    except ValueError as exc:
-        raise DirectiveError(f"directive block is not valid JSON: {exc}") from exc
-    if not isinstance(directive, dict) or not isinstance(
-            directive.get("action"), str):
-        raise DirectiveError("directive must be a JSON object with an "
-                             "[action] string")
-    return _strip_tool_tags(narration), directive
+    if raw_block is not None:
+        try:
+            directive = json.loads(raw_block or "")
+        except ValueError as exc:
+            raise DirectiveError(f"directive block is not valid JSON: {exc}") from exc
+        if not isinstance(directive, dict) or not isinstance(
+                directive.get("action"), str):
+            raise DirectiveError("directive must be a JSON object with an "
+                                 "[action] string")
+        return _strip_tool_tags(narration), directive
+
+    # soft: any fenced block whose content is a directive object
+    for soft in _ANY_BLOCK_RE.finditer(text):
+        candidate = _try_directive_json(soft.group(1))
+        if candidate is not None:
+            narration = (text[:soft.start()] + text[soft.end():]).strip()
+            return _strip_tool_tags(narration), candidate
+
+    # soft: a directive JSON object embedded in the prose itself
+    found = _embedded_directive(text)
+    if found is not None:
+        directive, start, end = found
+        narration = (text[:start] + text[end:]).strip()
+        return _strip_tool_tags(narration), directive
+
+    return _directive_from_tag(text)
 
 
 def _parse_tag_args(payload: str) -> dict:

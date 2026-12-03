@@ -1704,6 +1704,36 @@ def _page_title(body: bytes) -> Optional[str]:
     return title or None
 
 
+#: the model sometimes guesses friendlier parameter names than a tool's
+#: schema declares ("url" for "source_url"); map them instead of failing the
+#: whole call (user report: a hello-world deploy died on this).
+ARG_ALIASES: dict = {
+    "project_inspect": {"url": "source_url", "repo": "source_url",
+                        "repository": "source_url", "link": "source_url"},
+    "deploy_vcs": {"url": "source_url", "repo": "source_url",
+                   "repository": "source_url"},
+    "deploy_archive": {"link": "url"},
+}
+GENERIC_ARG_ALIASES = {"env": "env_name", "environment": "env_name",
+                       "nodeid": "node_id", "nodeids": "node_ids"}
+
+
+def _normalize_args(name: str, args: dict) -> dict:
+    """Rewrite guessed parameter names to the tool's declared ones."""
+    if not isinstance(args, dict):
+        return args
+    mapping = dict(GENERIC_ARG_ALIASES)
+    mapping.update(ARG_ALIASES.get(name, {}))
+    normalized = dict(args)
+    for key in list(normalized):
+        real = mapping.get(key)
+        if real and real not in normalized:
+            normalized[real] = normalized.pop(key)
+        elif real:
+            normalized.pop(key)  # duplicate guess: the declared name wins
+    return normalized
+
+
 async def _h_project_inspect(client: JelasticClient, args: dict) -> dict:
     source_url = deploy_templates.normalize_git_url(_req_str(args, "source_url"))
     security.validate_url(source_url)  # SSRF guard: public targets only
@@ -3302,6 +3332,7 @@ async def execute_tool(name: str, arguments: Optional[dict],
                          "the platform and never stored")
 
     try:
+        args = _normalize_args(name, args)
         security.validate_args(spec.input_schema, args, name)
     except security.ParamRejected as exc:
         return _fail(exc.code, str(exc))
