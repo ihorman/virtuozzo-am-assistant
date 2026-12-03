@@ -6,14 +6,15 @@
   --bg: #252D37; /* exact VHC dashboard content background (user-verified) */
   --surface: rgba(255, 255, 255, 0.05);
   --surface-2: rgba(255, 255, 255, 0.09);
+  --bubble-bg: #1B2431; /* solid: chat text must POP, not float */
   --border: rgba(255, 255, 255, 0.10);
   --accent: #3B82F6;
   --accent-grad: linear-gradient(135deg, #234F95, #3B82F6);
   --vz-red: #D71920;
   --ok: #16A34A;
   --warn: #F97316;
-  --text: #E6EDF7;
-  --muted: #A7B4C8; /* readable on #252D37 (contrast fixed per user feedback) */
+  --text: #F2F6FC;
+  --muted: #B6C2D4; /* readable on #252D37 (contrast fixed per user feedback) */
   --radius: 14px;
   --radius-sm: 10px;
   --gutter: 16px; /* single horizontal gutter: every row aligns to it */
@@ -27,8 +28,9 @@
     --surface: rgba(11, 18, 32, 0.04);
     --surface-2: rgba(11, 18, 32, 0.08);
     --border: rgba(11, 18, 32, 0.10);
-    --text: #16233A;
-    --muted: #4C5D76;
+    --text: #10192B;
+    --muted: #46566E;
+    --bubble-bg: #FFFFFF;
   }
 }
 
@@ -38,8 +40,9 @@ body.light {
   --surface: rgba(11, 18, 32, 0.04);
   --surface-2: rgba(11, 18, 32, 0.08);
   --border: rgba(11, 18, 32, 0.10);
-  --text: #16233A;
-  --muted: #4C5D76;
+  --text: #10192B;
+  --muted: #46566E;
+  --bubble-bg: #FFFFFF;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -343,10 +346,12 @@ body.light .hero-sub,
   border-radius: 5px 18px 18px 18px;
   border: 1px solid var(--border);
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.03)),
-    var(--surface);
-  backdrop-filter: blur(16px);
-  font-size: 13.5px;
+    linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0)),
+    var(--bubble-bg);
+  color: var(--text);
+  font-size: 13.8px;
+  line-height: 1.58;
+  text-rendering: optimizeLegibility;
   animation: enter 200ms ease-out;
   overflow-wrap: break-word;
   min-width: 0;
