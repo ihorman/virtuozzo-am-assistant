@@ -665,7 +665,22 @@ async def deploy_app(ctx: FlowContext) -> None:
                    f"(detected from {first.get('evidence') or 'its manifest'})")
     manual = ["nodejs:20", "python:3.12", "php:8.3", "java:21"]
     if not stack:
-        if primary is not None:
+        if primary is not None and (detection or {}).get("servlet"):
+            # Java servlets need an application server choice - the ONLY
+            # runtime question worth asking (user rule: look at the source
+            # and decide yourself; never offer unrelated languages).
+            server = await ctx.ask(
+                "Which application server should run the servlet?",
+                ["Tomcat 10 (default)", "WildFly", "Payara"])
+            lowered = server.lower()
+            if "wildfly" in lowered:
+                stack = "wildfly:33-jdk21"
+            elif "payara" in lowered:
+                stack = "payara/server-full:6"
+            else:
+                stack = "tomcat:10-jdk21"
+            answer = stack
+        elif primary is not None:
             # Confident detection: do NOT ask (user: "я же дал ссылку, оно
             # должно посмотреть на чем написано и сразу предложить") - state
             # the proposal, the price, and move on; the user can still

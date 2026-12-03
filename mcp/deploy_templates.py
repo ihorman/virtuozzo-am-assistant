@@ -380,15 +380,28 @@ def _framework_port(key: str, files: Mapping[str, str]) -> Optional[int]:
     return None
 
 
+#: source-file extensions -> language key: detection WITHOUT manifests
+#: (user: "зачем ты спрашиваешь про рантайм, если ты можешь сам в сорсе
+#: посмотреть" - a bare HelloWorld.java has no pom.xml, yet its extension
+#: says everything).
+_EXT_LANG = ((".java", "java"), (".kt", "java"), (".py", "python"),
+             (".php", "php"), (".js", "node"), (".mjs", "node"),
+             (".cjs", "node"), (".ts", "node"), (".rb", "ruby"),
+             (".rs", "rust"), (".go", "go"), (".cs", "dotnet"))
+
+#: servlet sources need an application server choice, not a plain JRE
+_SERVLET_MARKERS = ("javax.servlet", "jakarta.servlet", "HttpServlet")
+
+
 def detect_project(files: Mapping[str, str]) -> dict:
     """Manifest/toolchain files -> detection result.
 
     Returns ``{detected: [{type, version, evidence}], suggested_stack,
-    suggested_runtime_image, suggested_port, confidence}``. Every known
-    match is listed in ``detected``; the first (priority) one drives the
-    suggestions. Marker-less sources return an empty ``detected`` and no
-    suggestions - the wizard then asks which runtime image to use (the
-    universal-start guarantee never errors out).
+    suggested_runtime_image, suggested_port, confidence, servlet}``. Every
+    known match is listed in ``detected``; the first (priority) one drives
+    the suggestions. Sources WITHOUT manifests fall back to their source
+    file extensions (.java/.py/.php/...); only truly unrecognizable sources
+    return an empty ``detected`` and the wizard asks which runtime to use.
     """
     found = []
     for lang in LANGUAGES:
@@ -401,6 +414,23 @@ def detect_project(files: Mapping[str, str]) -> dict:
         found.append({"type": lang["key"],
                       "version": version,
                       "evidence": evidence or marker_name})
+
+    by_extension = False
+    if not found:
+        for path in files:
+            lowered = path.lower()
+            for ext, key in _EXT_LANG:
+                if lowered.endswith(ext) and key in _BY_KEY:
+                    name = path.rsplit("/", 1)[-1]
+                    found.append({"type": key, "version": None,
+                                  "evidence": f"{name} (source file)"})
+                    by_extension = True
+                    break
+            if found:
+                break
+
+    servlet = any(marker in text for text in files.values()
+                  for marker in _SERVLET_MARKERS)
 
     primary = found[0] if found else None
     suggested_stack = None
@@ -418,12 +448,14 @@ def detect_project(files: Mapping[str, str]) -> dict:
             suggested_stack = f"{key}:{version}" if version else key
         suggested_image = runtime_image(key, primary["version"])
         suggested_port = _framework_port(key, files) or language_port(key)
-        confidence = "high" if primary["version"] else "medium"
+        confidence = "high" if primary["version"] else \
+            ("low" if by_extension else "medium")
     return {"detected": found,
             "suggested_stack": suggested_stack,
             "suggested_runtime_image": suggested_image,
             "suggested_port": suggested_port,
-            "confidence": confidence}
+            "confidence": confidence,
+            "servlet": servlet}
 
 
 # --- archive walking (in memory, capped) ------------------------------------

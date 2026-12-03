@@ -26,6 +26,10 @@
     envStrip: $("#env-strip"),
     envStripList: $("#env-strip-list"),
     envStripNote: $("#env-strip-note"),
+    insightsFrame: $("#insights"),
+    insightsList: $("#insights-list"),
+    issuesFrame: $("#issues"),
+    issuesList: $("#issues-list"),
   };
 
   const state = {
@@ -69,6 +73,7 @@
     /* proactive env strip: the assistant shows the environments by itself
      * (no button, no clicks) the moment the panel opens */
     loadEnvStrip();
+    loadInsights();
 
     chrome.runtime.onMessage.addListener((message) => {
       if (message && message.type === "page-context" && message.context) {
@@ -128,6 +133,7 @@
     envStripTimer = setTimeout(() => {
       envStripTimer = null;
       loadEnvStrip();
+      loadInsights();
     }, 600);
   }
 
@@ -228,6 +234,89 @@
     port.postMessage({
       id: requestId,
       url: state.agentUrl + "/api/envs",
+      method: "GET",
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* insights + errors/warnings frames (GET /api/insights)               */
+  /* one thesis per line; clicking an item starts that chat (user:       */
+  /* "Insights ... Errors and Warnings ... сделаем в чате")              */
+  /* ------------------------------------------------------------------ */
+
+  function insightRow(item) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "insight-row " + (item.kind || "insight");
+    row.title = item.prompt || "";
+    const dot = document.createElement("span");
+    dot.className = "insight-dot " + (item.kind || "insight");
+    const text = document.createElement("span");
+    text.className = "insight-text";
+    text.textContent = String(item.text || "");
+    row.appendChild(dot);
+    row.appendChild(text);
+    row.addEventListener("click", () => {
+      if (item.prompt && !state.busy) sendMessage(item.prompt);
+    });
+    return row;
+  }
+
+  function renderInsights(items) {
+    const insightList = el.insightsList;
+    const issuesList = el.issuesList;
+    if (!insightList || !issuesList) return;
+    insightList.innerHTML = "";
+    issuesList.innerHTML = "";
+    const insights = items.filter((item) => item.kind === "insight");
+    const issues = items.filter((item) => item.kind !== "insight");
+    for (const item of insights) insightList.appendChild(insightRow(item));
+    for (const item of issues) issuesList.appendChild(insightRow(item));
+    if (el.insightsFrame) el.insightsFrame.hidden = insights.length === 0;
+    if (el.issuesFrame) el.issuesFrame.hidden = issues.length === 0;
+  }
+
+  function loadInsights() {
+    const frame = el.insightsFrame || el.issuesFrame;
+    if (!frame) return;
+    const port = chrome.runtime.connect({ name: "fetch-proxy" });
+    const requestId = "insights-" + Date.now();
+    let text = "";
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      try { port.disconnect(); } catch (_err) { /* ignore */ }
+    };
+    port.onDisconnect.addListener(() => {
+      if (done) return;
+      done = true;
+      renderInsights([]);
+    });
+    port.onMessage.addListener((message) => {
+      if (!message || message.id !== requestId || done) return;
+      if (message.type === "chunk") {
+        text += message.text || "";
+        return;
+      }
+      if (message.type === "error") {
+        finish();
+        renderInsights([]);
+        return;
+      }
+      if (message.type !== "end") return;
+      finish();
+      let data = null;
+      try { data = JSON.parse(text); } catch (_err) { /* keep null */ }
+      if (message.status >= 400 || !data || !Array.isArray(data.items)) {
+        renderInsights([]);
+        return;
+      }
+      renderInsights(data.items);
+    });
+    port.postMessage({
+      id: requestId,
+      url: state.agentUrl + "/api/insights",
       method: "GET",
     });
   }

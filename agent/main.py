@@ -38,6 +38,7 @@ from mcp.tools import AuthConfig, NoCredentialsError, execute_tool
 from .config import Settings
 from .conversation import AnswerMismatch, ConversationRegistry
 from .events import END_OF_TURN, EventEmitter
+from .insights import compute_insights
 from .llm import LLMClient, LLMNotConfigured
 from .loop import run_turn
 from .tools import AgentTools
@@ -410,6 +411,26 @@ def create_app(settings: Optional[Settings] = None, *,
                 "display_name": str(env.get("displayName") or env_name),
             })
         return {"environments": environments, "count": len(environments)}
+
+    @app.get("/api/insights")
+    async def get_insights(request: Request):
+        """Insights + errors/warnings frames data (same auth as /api/envs).
+
+        Thesis-style one-liners with the chat prompt that digs into each -
+        clicking an item in the panel starts that conversation."""
+        try:
+            auth = AuthConfig.from_headers(request.headers)
+        except NoCredentialsError as exc:
+            return _error("no_credentials", str(exc), 401)
+        session_issue = await _check_session(auth)
+        if session_issue is not None:
+            code, message, status = session_issue
+            return _error(code, message, status)
+
+        items = await compute_insights(
+            auth, transport=transport, timeout=settings.tool_timeout,
+            poll_interval=settings.poll_interval)
+        return {"items": items, "count": len(items)}
 
     @app.get("/api/context")
     async def get_context(request: Request):
