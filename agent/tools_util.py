@@ -209,24 +209,49 @@ def ram_label(cloudlets) -> str:
     return f"{mb} MB RAM"
 
 
-def cost_label(cloudlets, rate_month) -> str:
-    """'≈ $28/mo' estimate for a cloudlet count at $rate per cloudlet-month.
+#: Dashboard wizard default tariff (extracted from the dashboard's own
+#: oEnvCost calculator; cross-checked: 10 cloudlets -> ~$5.80/mo,
+#: 32 cloudlets / 4 GB -> ~$17.05/mo). Used as the ESTIMATE fallback when the
+#: account has no billing rows yet; an account-derived rate always wins.
+DEFAULT_COST_BASE_MONTH = 0.686
+DEFAULT_COST_PER_CLOUDLET_MONTH = 0.5114
+DOCKER_COST_MULTIPLIER = 2.0  # the dashboard doubles Docker-type envs
 
-    The dashboard wizard multiplies tier prices by cloudlets; its tariff grid
-    is server-side config, so the honest rate here is the account's own
-    effective price per cloudlet derived from billing rows.
-    """
+
+def monthly_cost(cloudlets, rate_month=None, docker: bool = False) -> "float | None":
+    """Estimated $/month for a cloudlet count.
+
+    ``rate_month`` is the account's own effective price per cloudlet-month
+    (from billing rows); when absent, the dashboard's default tariff model is
+    used. Returns None only for a nonsensical input."""
     try:
-        if rate_month is None:
-            return ""
-        monthly = float(rate_month) * int(cloudlets)
+        cl = int(cloudlets)
     except (TypeError, ValueError):
+        return None
+    if cl <= 0:
+        return None
+    if rate_month:
+        cost = float(rate_month) * cl
+    else:
+        cost = DEFAULT_COST_BASE_MONTH + DEFAULT_COST_PER_CLOUDLET_MONTH * cl
+    if docker:
+        cost *= DOCKER_COST_MULTIPLIER
+    return cost
+
+
+def cost_label(cloudlets, rate_month=None, docker: bool = False) -> str:
+    """'≈ $28/mo' estimate for a cloudlet count.
+
+    The dashboard wizard multiplies tier prices by cloudlets. When the account
+    has no billing rows to derive its own rate from, the dashboard's default
+    tariff model produces the number and the label is marked '(est.)'."""
+    monthly = monthly_cost(cloudlets, rate_month, docker)
+    if monthly is None or monthly <= 0:
         return ""
-    if monthly <= 0:
-        return ""
+    estimated = " (est.)" if not rate_month else ""
     if monthly < 10:
-        return f"\u2248 ${monthly:.2f}/mo"
-    return f"\u2248 ${monthly:.0f}/mo"
+        return f"\u2248 ${monthly:.2f}/mo{estimated}"
+    return f"\u2248 ${monthly:.0f}/mo{estimated}"
 
 
 def rate_from_usage_rows(rows) -> "float | None":

@@ -26,8 +26,8 @@ def test_cost_label_formats():
     from agent.tools_util import cost_label
     assert cost_label(8, 3.5) == "\u2248 $28/mo"
     assert cost_label(4, 0.02) == "\u2248 $0.08/mo"
-    assert cost_label(8, None) == ""
-    assert cost_label(8, 0) == ""
+    assert cost_label(8, None) == "\u2248 $4.78/mo (est.)"  # default tariff
+    assert cost_label(8, 0) == "\u2248 $4.78/mo (est.)"  # cached unknown rate
 
 
 def test_rate_from_usage_rows():

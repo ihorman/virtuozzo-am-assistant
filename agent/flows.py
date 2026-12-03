@@ -151,15 +151,18 @@ def _normalize_engine(answer: str) -> Optional[str]:
     return None
 
 
-def _size_label(cloudlets: int, rate=None) -> str:
-    """'8 cloudlets (1 GB RAM · ≈ $28/mo)' - RAM always, cost when known."""
-    cost = cost_label(cloudlets, rate)
+def _size_label(cloudlets: int, rate=None, docker: bool = False) -> str:
+    """'8 cloudlets (1 GB RAM · ≈ $28/mo)' - RAM always, price always:
+    the account's own rate when billing rows exist, the dashboard's tariff
+    estimate (marked 'est.') otherwise (user: 'why doesn't it say the price')."""
+    cost = cost_label(cloudlets, rate, docker)
     extra = f" \u00b7 {cost}" if cost else ""
     return f"{cloudlets} cloudlets ({ram_label(cloudlets)}{extra})"
 
 
-def _size_options(rate=None) -> list:
-    return [f"Dev - {_size_label(4, rate)}", f"Prod - {_size_label(12, rate)}"]
+def _size_options(rate=None, docker: bool = False) -> list:
+    return [f"Dev - {_size_label(4, rate, docker)}",
+            f"Prod - {_size_label(12, rate, docker)}"]
 
 
 async def _cost_rate(ctx: FlowContext):
@@ -654,8 +657,18 @@ async def deploy_app(ctx: FlowContext) -> None:
     manual = ["nodejs:20", "python:3.12", "php:8.3", "java:21"]
     if not stack:
         if primary is not None:
-            answer = await ctx.ask("Which application stack?",
-                                   [primary] + manual)
+            # Confident detection: do NOT ask (user: "я же дал ссылку, оно
+            # должно посмотреть на чем написано и сразу предложить") - state
+            # the proposal, the price, and move on; the user can still
+            # override in chat.
+            detected_docker = language_tier(
+                str(detected[0].get("type") or "")) >= 2
+            await ctx.say(
+                f"Detected {primary} - going with it. "
+                f"Tell me if you'd like a different stack. "
+                f"A Dev-size environment runs "
+                f"{_size_label(4, docker=detected_docker)} per month.")
+            answer = primary
         elif source in ("git", "archive"):
             answer = await ctx.ask(
                 "Which runtime image should I use?",
@@ -691,11 +704,12 @@ async def deploy_app(ctx: FlowContext) -> None:
              "Redis 7.2"]))
 
     rate = await _cost_rate(ctx)
+    docker = tier >= 2  # runtime-image deploys are Docker-type envs
 
     cloudlets = _parse_cloudlets(str(p["cloudlets"])) if p.get("cloudlets") \
         else _parse_cloudlets(await ctx.ask(
             "How much power should it get?",
-            _size_options(rate)), default=8)
+            _size_options(rate, docker)), default=8)
 
     # 5. domain / SSL ------------------------------------------------------
     ssl_param = p.get("ssl")
@@ -707,7 +721,7 @@ async def deploy_app(ctx: FlowContext) -> None:
     # RECAP -> confirm -----------------------------------------------------
     db_part = f" + {db}" if db else ""
     recap = (f"Create environment **{env_name}** with `{stack}`{db_part}, "
-             f"{_size_label(cloudlets, rate)} per node, deploy {app_desc}"
+             f"{_size_label(cloudlets, rate, docker)} per node, deploy {app_desc}"
              + (", free SSL on" if ssl else ", SSL off") + ".")
     approved = await ctx.confirm(recap, actions=["create environment",
                                                  "deploy application"])
@@ -810,7 +824,7 @@ async def deploy_app(ctx: FlowContext) -> None:
     body = (f"- Environment: `{env_name}`\n"
             f"- URL: `{app_url}`\n"
             f"- Stack: `{stack}`" + (f" + `{db}`" if db else "") + "\n"
-            f"- Resources: {_size_label(cloudlets, rate)} per node\n")
+            f"- Resources: {_size_label(cloudlets, rate, docker)} per node\n")
     await ctx.card(
         "success", "Deployment complete", body,
         [{"label": "Open app", "url": app_url, "action": "open_url",
