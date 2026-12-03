@@ -80,7 +80,6 @@ async def compute_insights(auth, *, transport=None, timeout=30.0,
         cloudlets = sum(int(r.get("capacity") or r.get("cloudletsused") or 0)
                         for r in rows)
         unused = 100.0 - max(cpu, mem)
-
         if disk >= FULL_DISK:
             items.append({
                 "kind": "error",
@@ -103,7 +102,7 @@ async def compute_insights(auth, *, transport=None, timeout=30.0,
                 "env": name,
                 "prompt": f"CPU on {name} is high - should I scale it up?",
             })
-        if unused >= UNUSED_RATIO * 100 and cloudlets >= 4:
+        if unused >= UNUSED_RATIO * 100 and (cloudlets == 0 or cloudlets >= 4):
             items.append({
                 "kind": "insight",
                 "text": f"`{name}`: ~{unused:.0f}% of its resources sit "
