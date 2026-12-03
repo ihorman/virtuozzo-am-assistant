@@ -278,7 +278,7 @@
     for (const el of document.body.querySelectorAll("header, nav, div, section")) {
       const rect = el.getBoundingClientRect();
       if (rect.top >= -2 && rect.top <= 6 && rect.height >= 30 &&
-          rect.height <= 140 && rect.width >= vw * 0.85) {
+          rect.height <= 220 && rect.width >= vw * 0.85) {
         const style = getComputedStyle(el);
         if (style.display !== "none" && style.visibility !== "hidden" &&
             parseFloat(style.opacity || "1") > 0.5 && rect.bottom > barBottom) {
@@ -363,7 +363,23 @@
     const frame = document.createElement("iframe");
     frame.src = chrome.runtime.getURL("sidepanel/sidepanel.html");
     frame.title = "Virtuozzo Application Management Assistant";
-    frame.addEventListener("load", pushGrid);
+    frame.addEventListener("load", () => {
+      pushGrid();
+      /* The dashboard is an SPA: its header can settle AFTER the frame
+       * loads (user: "выравнивание снова слетело"). Re-measure as the page
+       * finishes rendering and whenever it re-renders. */
+      for (const delay of [400, 1200, 3000]) {
+        setTimeout(pushGrid, delay);
+      }
+      if (typeof MutationObserver !== "undefined") {
+        const observer = new MutationObserver(() => {
+          clearTimeout(observer._timer);
+          observer._timer = setTimeout(pushGrid, 300);
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        setTimeout(() => observer.disconnect(), 30000);
+      }
+    });
 
     const close = document.createElement("button");
     close.className = "close";
