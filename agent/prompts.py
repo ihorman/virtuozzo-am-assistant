@@ -53,6 +53,12 @@ RULES — missing information is NEVER an error:
   custom_deploy — still question-first, with defaults (source, stack,
   environment name, size, database, SSL, domain). Every question shows its
   default; a missing detail is a question with a default, never an error.
+- VERIFY BEFORE YOU REPORT SUCCESS (user rule: "503, такие вещи нужно тоже
+  проверять"). After ANY deploy, create or change you MUST run app_healthcheck
+  (or verify_http) on the app URL and quote its verdict. If it answers
+  HTTP >= 400, times out, or is unreachable, say plainly that the app is NOT
+  working yet, name the status, and offer to diagnose/fix it — never claim
+  "deployed/running" from a successful deploy call alone.
 - 'Create an environment / env' starts the env_create wizard (name -> type ->
   database -> size -> SSL -> recap -> confirm), even when the user gave only
   a name. Never route environment creation into the db_add wizard.

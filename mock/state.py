@@ -2134,8 +2134,13 @@ class MockJelastic:
         code = self._auth(session)
         if code != OK:
             return code, {"error": "session expired or invalid"}
-        for raw, name in ((start_time, "startTime"), (end_time, "endTime")):
-            if raw not in (None, "") and not BILLING_TIME_RE.match(str(raw)):
+        for raw, name in ((start_time, "starttime"), (end_time, "endtime")):
+            if raw in (None, ""):
+                return INVALID_PARAMETER, {
+                    "error": f"invalid parameter [{name}] for method "
+                             f"[GetExtendedAccountBillingHistoryByPeriod] "
+                             f"in service [AccountService]"}
+            if not BILLING_TIME_RE.match(str(raw)):
                 return INVALID_PARAMETER, {
                     "error": f"invalid parameter [{name}] for method "
                              f"[GetExtendedAccountBillingHistoryByPeriod]"}

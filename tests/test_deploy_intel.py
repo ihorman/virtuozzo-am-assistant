@@ -60,6 +60,11 @@ class _Auth:
     host = "https://app.vhc.virtuozzo.com"
 
 
+class _Conversation:
+    def register_repair_plan(self, plan):
+        return "repair-test"
+
+
 class _Tools:
     auth = _Auth()
 

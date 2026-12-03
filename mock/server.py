@@ -313,11 +313,14 @@ def create_app(state: Optional[MockJelastic] = None) -> FastAPI:
             return _envelope(*st.getmembers(
                 p.get("session"), p.get("envName")))
 
-        # Billing history (billing/account/rest/*).
+        # Billing history (billing/account/rest/*). VHC ground truth: the
+        # period is REQUIRED and the params are spelled lowercase.
         if method == ("billing/account/rest/"
                       "getextendedaccountbillinghistorybyperiod"):
             return _envelope(*st.getextendedaccountbillinghistorybyperiod(
-                p.get("session"), p.get("startTime"), p.get("endTime")))
+                p.get("session"),
+                p.get("starttime") or p.get("start_time") or p.get("startTime"),
+                p.get("endtime") or p.get("end_time") or p.get("endTime")))
 
         # Wave 2: VCS project manage (environment/deployment/rest/*).
         if method == "environment/deployment/rest/getprojects":

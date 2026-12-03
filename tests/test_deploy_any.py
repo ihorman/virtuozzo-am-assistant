@@ -509,17 +509,15 @@ def test_deploy_rust_app_from_git_end_to_end(app, state, monkeypatch):
     events = run(drive_chat(
         agent_app, "conv-rust",
         "deploy my Rust app from https://github.com/acme/rust-demo.git",
-        [{"kind": "ask", "answer": "Rust 1.80 (detected from Cargo.toml)"},
-         {"kind": "confirm", "approved": True},
-         {"kind": "card", "action": "cancel", "payload": {}}],
+        [{"kind": "confirm", "approved": True}],
         scenario_headers(token)))
     assert_contract(events)
 
-    # the stack step proposed the DETECTED stack as the primary chip
-    asks = [p for name, p in events if name == "ask_user"]
-    assert asks and asks[0]["options"][0] == \
-        "Rust 1.80 (detected from Cargo.toml)"
-    assert "detected from Cargo.toml" in asks[0]["options"][0]
+    # the detected stack is PROPOSED automatically, never asked
+    # (user: "оно должно посмотреть на чем написано и сразу предложить")
+    assert "detected from Cargo.toml" in texts(events)
+    assert not any("application stack" in p["question"]
+                   for name, p in events if name == "ask_user")
 
     # the deploy routed through the tiered table: docker runtime image node
     creates = tool_calls(events, "env_create")
@@ -575,8 +573,7 @@ def test_deploy_unknown_language_asks_runtime_image(app, state, monkeypatch):
         agent_app, "conv-exotic", "deploy my app from "
         "https://example.com/exotic.zip",
         [{"kind": "ask", "answer": "myregistry.example.com/exotic:1"},
-         {"kind": "confirm", "approved": True},
-         {"kind": "card", "action": "cancel", "payload": {}}],
+         {"kind": "confirm", "approved": True}],
         scenario_headers(token)))
     assert_contract(events)
 

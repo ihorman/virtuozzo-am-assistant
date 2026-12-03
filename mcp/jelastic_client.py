@@ -188,6 +188,26 @@ def _normalize_env(env: dict) -> dict:
             env["statusName"] = STATUS_BY_CODE.get(status, f"status_{status}")
     return env
 
+
+_MONTH_MS = 30 * 24 * 3600 * 1000
+
+
+def _billing_millis(value) -> "int | None":
+    """ISO date or epoch (seconds/milliseconds) -> epoch milliseconds."""
+    if value in (None, ""):
+        return None
+    try:
+        number = int(str(value).strip())
+        return number if number > 10 ** 12 else number * 1000
+    except ValueError:
+        pass
+    try:
+        from datetime import datetime
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        return int(parsed.timestamp() * 1000)
+    except ValueError:
+        return None
+
 # --- client ----------------------------------------------------------------
 
 _ARCHIVE_SUFFIXES = (".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z",
@@ -1151,9 +1171,16 @@ class JelasticClient:
 
     async def get_billing_history(self, start_time: Optional[str] = None,
                                   end_time: Optional[str] = None) -> dict:
+        """Billing rows for a period.
+
+        VHC REQUIRES the period (live error: "invalid parameter [starttime]"
+        when it is absent), spells the params lowercase, and takes epoch
+        milliseconds - so the period always has a default (last 30 days)."""
+        now = int(time.time() * 1000)
         body = await self._request(
             "billing/account/rest/getextendedaccountbillinghistorybyperiod",
-            params={"startTime": start_time, "endTime": end_time})
+            params={"starttime": _billing_millis(start_time) or now - _MONTH_MS,
+                    "endtime": _billing_millis(end_time) or now})
         return {"rows": body.get("array") or body.get("history") or [],
                 "total": body.get("total")}
 

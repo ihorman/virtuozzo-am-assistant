@@ -945,8 +945,16 @@ def test_billing_history_rows_shape(raw, state):
     wait_status_raw(raw, session, "bill-env", "running")
     body = raw.get(
         API + "billing/account/rest/getextendedaccountbillinghistorybyperiod",
-        params={"session": session}).json()
+        params={"session": session,
+                "starttime": "1700000000000",
+                "endtime": "1800000000000"}).json()
     assert body["result"] == OK
+    # VHC ground truth: the period is REQUIRED (user: "invalid parameter
+    # [starttime] ... GetExtendedAccountBillingHistoryByPeriod")
+    missing = raw.get(
+        API + "billing/account/rest/getextendedaccountbillinghistorybyperiod",
+        params={"session": session}).json()
+    assert missing["result"] == INVALID_PARAMETER
     assert len(body["array"]) == 1
     row = body["array"][0]
     assert row["envName"] == "bill-env"

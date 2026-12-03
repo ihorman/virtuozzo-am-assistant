@@ -426,8 +426,15 @@ async def security_review(ctx: FlowContext, env_name: str, *,
 
     # 2. SSL status
     if not ssl:
+        # The shared load balancer's certificate covers the platform domain.
+        # The Let's Encrypt one-click fix is offered ONLY on prod-sized envs
+        # (user rule: "если dev env, то lets encrypt не нужно предлагать").
+        per_node = [int(n.get("fixedCloudlets") or n.get("fixed_cloudlets") or 0)
+                    + int(n.get("flexibleCloudlets")
+                          or n.get("flexible_cloudlets") or 0)
+                    for n in (env.get("nodes") or [])]
         plan = None
-        if domain:
+        if domain and per_node and max(per_node) >= 12:
             plan = {
                 "class": "enable_ssl",
                 "recap": f"Enable a free Let's Encrypt SSL certificate for "
@@ -438,10 +445,12 @@ async def security_review(ctx: FlowContext, env_name: str, *,
                 "verify": {"tool": "env_info", "args": {"env_name": env_name}},
             }
         findings.append((
-            "high",
-            f"**No SSL certificate** on `{domain or env_name}` — traffic is "
-            f"not encrypted. A free Let's Encrypt certificate can fix this.",
-            plan if repair_plan_is_safe(plan) else None))
+            "low",
+            f"**No dedicated SSL certificate** on `{domain or env_name}` — "
+            f"the shared load balancer's certificate already covers the "
+            f"platform domain, so traffic is protected. A dedicated Let's "
+            f"Encrypt certificate is only needed for a custom domain.",
+            plan if plan and repair_plan_is_safe(plan) else None))
 
     # 3. exposure check (database nodes should not be public)
     db_nodes = [n for n in (env.get("nodes") or [])
@@ -712,17 +721,26 @@ async def deploy_app(ctx: FlowContext) -> None:
             _size_options(rate, docker)), default=8)
 
     # 5. domain / SSL ------------------------------------------------------
+    # Dev envs: the shared load balancer already terminates TLS for the
+    # platform domain - never bother with Let's Encrypt (user rule). Only
+    # prod-sized envs get the certificate question at all.
     ssl_param = p.get("ssl")
-    ssl = _parse_ssl(ssl_param) if ssl_param is not None else \
-        _parse_ssl(await ctx.ask(
+    if ssl_param is not None:
+        ssl = _parse_ssl(ssl_param)
+    elif int(cloudlets) >= 12:
+        ssl = _parse_ssl(await ctx.ask(
             "Enable a free Let's Encrypt SSL certificate?",
-            ["Yes, enable SSL", "No, skip SSL"]))
+            ["Yes, enable SSL", "No - shared load balancer SSL"]))
+    else:
+        ssl = False  # shared LB SSL: no question, no certificate to issue
+    shared_lb_ssl = not ssl
 
     # RECAP -> confirm -----------------------------------------------------
     db_part = f" + {db}" if db else ""
     recap = (f"Create environment **{env_name}** with `{stack}`{db_part}, "
              f"{_size_label(cloudlets, rate, docker)} per node, deploy {app_desc}"
-             + (", free SSL on" if ssl else ", SSL off") + ".")
+             + (", Let's Encrypt SSL on" if ssl
+                else ", shared-LB SSL (platform certificate)") + ".")
     approved = await ctx.confirm(recap, actions=["create environment",
                                                  "deploy application"])
     if not approved:
@@ -805,7 +823,7 @@ async def deploy_app(ctx: FlowContext) -> None:
                                 "timeout": 60},
                 "provisioning the application node"):
             return
-    scheme = "https" if ssl else "http"
+    scheme = "https" if (ssl or shared_lb_ssl) else "http"
     app_url = f"{scheme}://{domain}/" if domain else ""
     if app_url:
         verified = await ctx.verify_url(app_url)
@@ -896,15 +914,20 @@ async def create_environment(ctx: FlowContext) -> None:
             _size_options(rate)), default=8)
 
     ssl_param = p.get("ssl")
-    ssl = _parse_ssl(ssl_param) if ssl_param is not None else \
-        _parse_ssl(await ctx.ask(
+    if ssl_param is not None:
+        ssl = _parse_ssl(ssl_param)
+    elif int(cloudlets) >= 12:
+        ssl = _parse_ssl(await ctx.ask(
             "Enable a free Let's Encrypt SSL certificate?",
-            ["Yes, enable SSL", "No, skip SSL"]))
+            ["Yes, enable SSL", "No - shared load balancer SSL"]))
+    else:
+        ssl = False  # dev: shared LB SSL already covers the platform domain
 
     db_part = f" + `{db}`" if db else ""
     recap = (f"Create environment **{env_name}** with `{stack}`{db_part}, "
              f"{_size_label(cloudlets, rate)} per node"
-             + (", free SSL on." if ssl else ", SSL off."))
+             + (", Let's Encrypt SSL on." if ssl
+                else ", shared-LB SSL (platform certificate)."))
     approved = await ctx.confirm(recap, actions=["create environment"])
     if not approved:
         await ctx.say("Cancelled — I changed nothing.")
@@ -2790,7 +2813,9 @@ async def custom_deploy(ctx: FlowContext) -> None:
 
     def _take_defaults() -> None:
         nonlocal cloudlets, db, ssl, custom_domain
-        cloudlets, db, ssl, custom_domain = 8, None, True, ""
+        # dev default: the shared load balancer's SSL covers the platform
+        # domain - no Let's Encrypt unless a custom domain is bound (user rule)
+        cloudlets, db, ssl, custom_domain = 8, None, False, ""
 
     diffs: list = []           # human lines - exactly the recap diffs
     if use_all:
@@ -2807,7 +2832,7 @@ async def custom_deploy(ctx: FlowContext) -> None:
         use_all = use_all or use_all_now
 
         if use_all:
-            db, ssl, custom_domain = None, True, ""
+            db, ssl, custom_domain = None, False, ""
         else:
             db_answer, db_default, use_all_now = await _ask_with_default(
                 ctx, "Would you like a database with it?", "No database",
@@ -2819,16 +2844,12 @@ async def custom_deploy(ctx: FlowContext) -> None:
             use_all = use_all or use_all_now
 
             if use_all:
-                ssl, custom_domain = True, ""
+                ssl, custom_domain = False, ""
             else:
-                ssl_answer, ssl_default, use_all_now = await _ask_with_default(
-                    ctx, "Enable a free Let's Encrypt SSL certificate?",
-                    "Yes, enable SSL", ["Yes, enable SSL", "No, skip SSL"])
-                ssl = _parse_ssl(ssl_answer)
-                if not ssl_default:
-                    diffs.append(f"- SSL: **{'on' if ssl else 'off'}** "
-                                 f"(default: on)")
-                use_all = use_all or use_all_now
+                # No LE question here (user rule): the shared load balancer's
+                # SSL already covers the platform domain. A custom domain gets
+                # the certificate question below, once the domain is known.
+                ssl = False
 
                 if use_all:
                     custom_domain = ""
@@ -2850,6 +2871,15 @@ async def custom_deploy(ctx: FlowContext) -> None:
                                     "`app.example.com`.")))
                         diffs.append(f"- Domain: **{custom_domain}** "
                                      f"(default: built-in domain)")
+                        # a custom domain is not covered by the shared
+                        # certificate - this is the one place LE is offered
+                        ssl = _parse_ssl(await ctx.ask(
+                            f"Enable a free Let's Encrypt SSL certificate "
+                            f"for `{custom_domain}`?",
+                            ["Yes, enable SSL", "No, plain HTTP"]))
+                        if ssl:
+                            diffs.append("- SSL: **Let's Encrypt** for the "
+                                         "custom domain")
 
     # recap: identity lines + ONLY the diffs from defaults
     recap = (f"Deploy **{app_desc}** into a new environment "
@@ -2945,7 +2975,7 @@ async def custom_deploy(ctx: FlowContext) -> None:
         await ctx.run_tool("op_result", {
             "env_name": env_name, "op": "nodes_ready", "timeout": 60},
             progress="Waiting for the application node")
-    scheme = "https" if ssl else "http"
+    scheme = "https" if (ssl or not custom_domain) else "http"
     app_url = f"{scheme}://{domain}/" if domain else ""
     dns_hint = False
     if app_url and not custom_domain:

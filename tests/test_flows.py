@@ -305,7 +305,6 @@ def test_deploy_wizard_end_to_end(app, state):
             agent_app, "conv-deploy", "Please deploy my app",
             [{"kind": "ask", "answer": "Create a new environment"},
              {"kind": "ask", "answer": "demo-app"},
-             {"kind": "ask", "answer": "Yes, enable SSL"},
              {"kind": "confirm", "approved": True}],
             scenario_headers(token),
             context={"envName": "existing-1", "page": "dashboard",
@@ -322,18 +321,20 @@ def test_deploy_wizard_end_to_end(app, state):
 
     # questions asked (one at a time, with options), confirmation required
     asks = [p for name, p in events if name == "ask_user"]
-    assert len(asks) == 3
+    assert len(asks) == 2
     # multiple-choice questions carry option chips (free-text ones may be [])
-    assert sum(1 for ask in asks if ask["options"]) >= 2
+    assert sum(1 for ask in asks if ask["options"]) >= 1
     confirms = [p for name, p in events if name == "confirm_action"]
     assert len(confirms) == 1
     assert "demo-app" in confirms[0]["summary"]
 
-    # tool sequence: create -> wait -> deploy -> ssl -> verify
+    # tool sequence: create -> wait -> deploy -> verify (dev size: the shared
+    # load balancer's SSL, no certificate issuance - user rule)
     names = [p["name"] for name, p in events if name == "tool_call"]
     for expected in ("env_create", "op_result", "deploy_archive",
-                     "ssl_letsencrypt", "verify_http"):
+                     "verify_http"):
         assert expected in names, f"missing step [{expected}]: {names}"
+    assert "ssl_letsencrypt" not in names
     assert names.index("env_create") < names.index("deploy_archive")
 
     # the verify step ran against the environment URL
@@ -349,14 +350,15 @@ def test_deploy_wizard_end_to_end(app, state):
     assert any(a["action"] == "open_url" for a in success[0]["actions"])
     security = cards(events, "security")
     assert security, "the deploy wizard must end with a security review"
-    assert "No SSL" not in security[0]["body_md"], \
-        "SSL was enabled — the review must not flag it"
+    assert "not encrypted" not in security[0]["body_md"], \
+        "the shared load balancer covers the platform domain - the review " \
+        "must not claim traffic is unencrypted"
     assert events[-1][0] == "done"
 
     # the platform really changed
     env = state.envs["demo-app"]
     assert env.status == "running"
-    assert env.ssl is not None
+    assert env.ssl is None  # dev size: shared LB SSL, no certificate issued
     assert env.app is not None and env.app["context"] == "ROOT"
     db_nodes = [n for n in env.nodes if n.node_group == "db"]
     assert db_nodes and db_nodes[0].node_type == "mysql"
@@ -366,7 +368,7 @@ def test_deploy_wizard_end_to_end(app, state):
                                        "page": "dashboard",
                                        "url": "https://mock.local/"}
     audit_tools = [entry["tool"] for entry in audit_body]
-    assert audit_tools == ["env_create", "deploy_archive", "ssl_letsencrypt"]
+    assert audit_tools == ["env_create", "deploy_archive"]
     assert all(entry["ok"] for entry in audit_body)
     assert all("test-key" not in json.dumps(entry) for entry in audit_body)
 
@@ -452,13 +454,12 @@ def test_env_create_wizard_asks_instead_of_erroring(app, state):
         [{"kind": "ask", "answer": "Node.js 20"},
          {"kind": "ask", "answer": "No database"},
          {"kind": "ask", "answer": "Dev - 4 cloudlets"},
-         {"kind": "ask", "answer": "No, skip SSL"},
          {"kind": "confirm", "approved": True}],
         scenario_headers(token)))
     assert_contract(events)
 
     asks = [p for name, p in events if name == "ask_user"]
-    assert len(asks) == 4
+    assert len(asks) == 3
     assert any("What should run" in a["question"] for a in asks)
     assert any("Node.js 20" in (a.get("options") or []) for a in asks)
 
@@ -610,6 +611,9 @@ def test_repair_guardrails_refuse_unsafe_plans():
 
 def test_security_review_flow_and_one_click_fix(app, state):
     token = make_env(state, "store")
+    # a prod-sized node: the LE one-click fix is offered on prod envs only
+    for node in state.envs["store"].nodes:
+        node.fixed_cloudlets, node.flexible_cloudlets = 12, 0
     llm = FakeLLM(
         llm_flow("security_review", {"env_name": "store"}),
         FINISH)
@@ -625,7 +629,7 @@ def test_security_review_flow_and_one_click_fix(app, state):
 
     security = cards(events, "security")
     assert security, "the review must render a security card"
-    assert "No SSL" in security[0]["body_md"]
+    assert "No dedicated SSL certificate" in security[0]["body_md"]
     fix = security[0]["actions"][0]
     assert fix["action"] == "auto_fix"
     assert fix["payload"].get("repair_plan_id", "").startswith("repair-")

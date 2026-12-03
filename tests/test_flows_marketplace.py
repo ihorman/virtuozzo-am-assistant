@@ -320,7 +320,7 @@ def test_marketplace_deploy_unknown_app_falls_back_to_custom_deploy(
     names = [p["name"] for name, p in events if name == "tool_call"]
     assert names[0] == "marketplace_search"
     assert "marketplace_install" not in names
-    for expected in ("env_create", "deploy_vcs", "ssl_letsencrypt",
+    for expected in ("env_create", "deploy_vcs",
                      "app_healthcheck"):
         assert expected in names, f"missing step [{expected}]: {names}"
 
@@ -380,17 +380,15 @@ def test_custom_deploy_archive_with_diffs(app, state, monkeypatch):
          {"kind": "ask", "answer": "app (default)"},      # env name
          {"kind": "ask", "answer": "Dev - 4 cloudlets"},  # size
          {"kind": "ask", "answer": "PostgreSQL 16"},      # database
-         {"kind": "ask", "answer": "No, skip SSL"},       # SSL
          {"kind": "ask", "answer": USE_ALL},              # domain
-         {"kind": "confirm", "approved": True},
-         {"kind": "card", "action": "custom", "payload": {}}],
+         {"kind": "confirm", "approved": True}],
         scenario_headers(token)))
     assert_contract(events)
     assert_discovery_clean(events)
 
     # every question shows its default; the detected stack is proposed first
     asks = ask_questions(events)
-    assert len(asks) == 6
+    assert len(asks) == 5
     for ask in asks:
         assert "(default:" in ask["question"], ask["question"]
         assert USE_ALL in ask["options"], ask["options"]
@@ -400,7 +398,8 @@ def test_custom_deploy_archive_with_diffs(app, state, monkeypatch):
     summary = [p for name, p in events if name == "confirm_action"][0]["summary"]
     assert "**4 cloudlets**" in summary
     assert "postgres:16" in summary
-    assert "SSL: **off**" in summary
+    assert "SSL" not in summary, \
+        "dev: shared-LB SSL is the default - no SSL diff to show"
     assert "Everything else stays at the defaults" in summary
     assert "- Domain:" not in summary, "only diffs belong in the recap"
 
@@ -409,11 +408,11 @@ def test_custom_deploy_archive_with_diffs(app, state, monkeypatch):
                       "cloudlets": 4, "db": "postgres:16"}
     deploy = _args(tool_calls(events, "deploy_archive")[0])
     assert deploy["url"] == "https://example.com/app.tar.gz"
-    assert verifier.calls == ["http://app.mock.jelastic.local/"]
+    assert verifier.calls == ["https://app.mock.jelastic.local/"]
 
     # SSL was skipped on purpose -> the security review must say so
     security = cards(events, "security")
-    assert security and "No SSL certificate" in security[0]["body_md"]
+    assert security and "No dedicated SSL certificate" in security[0]["body_md"]
     assert events[-1][0] == "done"
     assert "app" in state.envs
     db_nodes = [n for n in state.envs["app"].nodes if n.node_group == "db"]
