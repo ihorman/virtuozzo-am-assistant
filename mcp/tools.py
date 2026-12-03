@@ -133,12 +133,19 @@ def _cloudlet_split(total: int) -> dict:
 
 
 def _stack_node(stack: str, node_group: str,
-                cloudlets: Optional[int]) -> dict:
+                cloudlets: Optional[int], *,
+                framework: Optional[str] = None,
+                database: bool = False) -> dict:
     """'php:8.3' -> nodeType 'php'; 'docker:nginx:alpine' -> docker node.
 
     Docker form: ``docker:<image>[:<tag>]`` builds the ``nodeType: docker``
     shape with ``customitem`` dockerName/dockerTag - the docker-centric
     platforms (VHC) require this (verified live).
+
+    Native stacks map to the platform's REAL template ids (``tomcat``,
+    ``nodejs``, ``mysql``... via :data:`deploy_templates.TEMPLATE_CANDIDATES`)
+    - a made-up nodeType makes the platform fall back to its default (nginx)
+    topology (user: "почему был выбран nginx?").
     """
     stack = stack.strip()
     if not stack:
@@ -165,7 +172,10 @@ def _stack_node(stack: str, node_group: str,
     base = stack.split(":", 1)[0].strip()
     if not base:
         raise ToolInputError(f"invalid stack/db spec [{stack}]")
-    spec = {"nodeType": base, "nodeGroup": node_group,
+    from .deploy_templates import template_candidates
+    candidates = template_candidates(base, framework, database=database)
+    node_type = candidates[0]
+    spec = {"nodeType": node_type, "nodeGroup": node_group,
             "displayName": stack, "count": 1}
     if cloudlets is not None:
         spec.update(_cloudlet_split(cloudlets))
@@ -424,11 +434,12 @@ def _stat_row(row: dict) -> dict:
 async def _h_env_create(client: JelasticClient, args: dict) -> dict:
     env_name = _req_str(args, "env_name")
     stack = _opt_str(args, "stack") or "php:8.3"
+    framework = _opt_str(args, "framework") or None
     db = _opt_str(args, "db")
     cloudlets = _opt_int(args, "cloudlets")
-    nodes = [_stack_node(stack, "cp", cloudlets)]
+    nodes = [_stack_node(stack, "cp", cloudlets, framework=framework)]
     if db:
-        nodes.append(_stack_node(db, "db", cloudlets))
+        nodes.append(_stack_node(db, "db", cloudlets, database=True))
     result = await client.create_env(
         env_name, nodes=nodes, engine=stack,
         region=_opt_str(args, "region"),
@@ -2360,6 +2371,13 @@ TOOLS: dict[str, ToolSpec] = {spec.name: spec for spec in [
                                      "'nodejs:20', or 'docker:<image>[:<tag>]' "
                                      "(docker-centric platforms), e.g. "
                                      "'docker:nginx:alpine'. Default 'php:8.3'."},
+            "framework": {"type": "string",
+                          "enum": ["springboot", "servlet"],
+                          "description": "Java middleware hint: 'springboot' "
+                                         "for Spring Boot apps, 'servlet' for "
+                                         "WAR/servlet apps - picks the "
+                                         "platform's matching template "
+                                         "(springboot/tomcat)."},
             "db": {**STACK,
                    "description": "Optional database node, e.g. 'mysql:8.0', "
                                   "'postgres:16', 'redis:7.2'."},

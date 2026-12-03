@@ -410,7 +410,7 @@ def test_env_create_wizard_mapping(mcp_server, auth):
     assert info["engine"] == "php:8.3"
     groups = {n["nodeGroup"]: n for n in info["nodes"]}
     assert set(groups) == {"cp", "db"}
-    assert groups["cp"]["nodeType"] == "php"
+    assert groups["cp"]["nodeType"] == "nginxphp-dockerized"
     assert groups["db"]["nodeType"] == "mysql"
     assert (groups["cp"]["fixedCloudlets"],
             groups["cp"]["flexibleCloudlets"]) == (1, 3)

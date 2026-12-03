@@ -77,10 +77,12 @@ class RecordingCtx:
         self.said = []
         self.confirms = []
         self.cards = []
+        self.recorded = []
         self.answers = list(answers or [])
         self.tool_payloads = tool_payloads or {}
 
     async def run_tool(self, name, args, **kwargs):
+        self.recorded.append((name, dict(args or {})))
         payload = self.tool_payloads.get(name, {})
         return _outcome(name, payload)
 

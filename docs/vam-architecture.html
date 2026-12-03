@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Virtuozzo AM Assistant — Architecture</title>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: 'JetBrains Mono', monospace;
+      background: #020617;
+      min-height: 100vh;
+      padding: 2rem;
+      color: white;
+    }
+    .container { max-width: 1200px; margin: 0 auto; }
+    .header { margin-bottom: 2rem; }
+    .header-row { display: flex; align-items: center; gap: 1rem; margin-bottom: 0.5rem; }
+    .pulse-dot {
+      width: 12px; height: 12px; background: #22d3ee;
+      border-radius: 50%; animation: pulse 2s infinite;
+    }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+    h1 { font-size: 1.5rem; font-weight: 700; letter-spacing: -0.025em; }
+    .subtitle { color: #94a3b8; font-size: 0.875rem; margin-left: 1.75rem; }
+    .diagram-container {
+      background: rgba(15, 23, 42, 0.5);
+      border-radius: 1rem; border: 1px solid #1e293b;
+      padding: 1.5rem; overflow-x: auto;
+    }
+    svg { width: 100%; min-width: 900px; display: block; }
+    .cards {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1rem; margin-top: 2rem;
+    }
+    .card {
+      background: rgba(15, 23, 42, 0.5);
+      border-radius: 0.75rem; border: 1px solid #1e293b; padding: 1.25rem;
+    }
+    .card-header { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+    .card-dot { width: 8px; height: 8px; border-radius: 50%; }
+    .card-dot.cyan { background: #22d3ee; }
+    .card-dot.emerald { background: #34d399; }
+    .card-dot.amber { background: #fbbf24; }
+    .card-dot.rose { background: #fb7185; }
+    .card h3 { font-size: 0.875rem; font-weight: 600; }
+    .card ul { list-style: none; color: #94a3b8; font-size: 0.75rem; }
+    .card li { margin-bottom: 0.375rem; }
+    .footer { text-align: center; margin-top: 1.5rem; color: #475569; font-size: 0.75rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="header-row">
+        <div class="pulse-dot"></div>
+        <h1>Virtuozzo Application Management Assistant</h1>
+      </div>
+      <p class="subtitle">End-user AI assistant for Jelastic / VAP — Chrome MV3 extension + Web UI + agent backend + MCP tools + LLM</p>
+    </div>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1200 880">
+        <defs>
+          <marker id="ah-cyan" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#22d3ee" />
+          </marker>
+          <marker id="ah-emerald" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#34d399" />
+          </marker>
+          <marker id="ah-amber" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#fbbf24" />
+          </marker>
+          <marker id="ah-rose" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#fb7185" />
+          </marker>
+          <marker id="ah-orange" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#fb923c" />
+          </marker>
+          <marker id="ah-violet" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+            <polygon points="0 0, 10 3.5, 0 7" fill="#a78bfa" />
+          </marker>
+          <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+            <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+          </pattern>
+        </defs>
+
+        <rect width="100%" height="100%" fill="url(#grid)" />
+
+        <!-- ======== ARROWS (behind the boxes) ======== -->
+        <!-- user -> extension -->
+        <line x1="150" y1="130" x2="196" y2="130" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#ah-cyan)"/>
+        <!-- user -> web ui (over the top) -->
+        <path d="M 90 100 C 90 30 625 22 625 66" fill="none" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#ah-cyan)"/>
+        <!-- surfaces -> caddy (channel y=236) -->
+        <path d="M 335 220 L 335 236 L 855 236 L 855 238" fill="none" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#ah-cyan)"/>
+        <path d="M 625 222 L 625 236" fill="none" stroke="#22d3ee" stroke-width="1.5"/>
+        <text x="470" y="231" fill="#94a3b8" font-size="8">HTTPS /am-assistant · /am-dev</text>
+        <!-- caddy -> api surface -->
+        <line x1="855" y1="296" x2="855" y2="341" stroke="#22d3ee" stroke-width="1.5" marker-end="url(#ah-cyan)"/>
+        <text x="865" y="322" fill="#94a3b8" font-size="8">:8797 live / :8794 dev</text>
+        <!-- api -> core -> mcp -->
+        <line x1="756" y1="420" x2="742" y2="420" stroke="#34d399" stroke-width="1.5" marker-end="url(#ah-emerald)"/>
+        <line x1="486" y1="420" x2="452" y2="420" stroke="#34d399" stroke-width="1.5" marker-end="url(#ah-emerald)"/>
+        <!-- api <-> llm -->
+        <line x1="962" y1="370" x2="983" y2="370" stroke="#fb923c" stroke-width="1.5" marker-end="url(#ah-orange)"/>
+        <line x1="983" y1="400" x2="962" y2="400" stroke="#fb923c" stroke-width="1.5" marker-end="url(#ah-orange)"/>
+        <!-- mcp -> platform rest (around the safety bar) -->
+        <path d="M 325 495 L 325 660 Q 325 672 337 672 L 452 672 Q 462 672 462 682 L 462 697" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ah-emerald)"/>
+        <text x="330" y="648" fill="#94a3b8" font-size="8">X-Jelastic-Session · REST</text>
+        <!-- rest -> envs -->
+        <line x1="532" y1="735" x2="551" y2="735" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#ah-amber)"/>
+        <!-- sso redirect (rose): web ui -> keycloak via the left margin -->
+        <path d="M 560 222 L 560 278 L 165 278 L 165 735 L 197 735" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="5,5" marker-end="url(#ah-rose)"/>
+        <text x="255" y="272" fill="#fb7185" font-size="8">SSO: Keycloak PKCE redirect</text>
+        <!-- session exchange (rose): platform -> api -->
+        <line x1="880" y1="617" x2="880" y2="499" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="5,5" marker-end="url(#ah-rose)"/>
+        <text x="888" y="570" fill="#fb7185" font-size="8">code -> /api/session/exchange</text>
+        <text x="888" y="582" fill="#fb7185" font-size="8">-> platform session</text>
+        <!-- insights loop (cyan dashed): api -> panel frames -->
+        <path d="M 940 343 L 940 236 Q 940 228 928 228 L 464 228 Q 452 228 452 220" fill="none" stroke="#22d3ee" stroke-width="1.2" stroke-dasharray="4,4" marker-end="url(#ah-cyan)"/>
+        <text x="948" y="280" fill="#22d3ee" font-size="8">/api/insights -> frames</text>
+        <text x="948" y="292" fill="#22d3ee" font-size="8">(click = chat)</text>
+        <!-- tests (violet) -->
+        <line x1="960" y1="617" x2="960" y2="562" stroke="#a78bfa" stroke-width="1.2" stroke-dasharray="4,4" marker-end="url(#ah-violet)"/>
+        <text x="968" y="595" fill="#a78bfa" font-size="8">570 pytest</text>
+
+        <!-- ======== USER ======== -->
+        <rect x="30" y="100" width="120" height="60" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="90" y="125" fill="white" font-size="12" font-weight="600" text-anchor="middle">End User</text>
+        <text x="90" y="142" fill="#94a3b8" font-size="9" text-anchor="middle">Browser</text>
+
+        <!-- ======== CLIENT SURFACES ======== -->
+        <rect x="180" y="55" width="570" height="185" rx="12" fill="rgba(8, 51, 68, 0.12)" stroke="#22d3ee" stroke-width="1" stroke-dasharray="8,4"/>
+        <text x="192" y="72" fill="#22d3ee" font-size="10" font-weight="600">CLIENT SURFACES (zero changes to the dashboard)</text>
+
+        <rect x="200" y="80" width="270" height="140" rx="8" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+        <text x="335" y="101" fill="white" font-size="12" font-weight="600" text-anchor="middle">Chrome MV3 Extension</text>
+        <text x="335" y="119" fill="#94a3b8" font-size="9" text-anchor="middle">content.js — FAB + dock, grid align</text>
+        <text x="335" y="133" fill="#94a3b8" font-size="9" text-anchor="middle">background.js — fetch-proxy</text>
+        <text x="335" y="147" fill="#94a3b8" font-size="9" text-anchor="middle">sidepanel — chat + env strip +</text>
+        <text x="335" y="161" fill="#94a3b8" font-size="9" text-anchor="middle">Insights & Errors & warnings</text>
+        <text x="335" y="179" fill="#22d3ee" font-size="8" text-anchor="middle">SSE chat · ask/confirm chips</text>
+        <text x="335" y="210" fill="#94a3b8" font-size="8" text-anchor="middle">v0.6.1 (git-hash builds)</text>
+
+        <rect x="520" y="80" width="210" height="140" rx="8" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1.5"/>
+        <text x="625" y="101" fill="white" font-size="12" font-weight="600" text-anchor="middle">Web UI</text>
+        <text x="625" y="119" fill="#94a3b8" font-size="9" text-anchor="middle">standalone chat + rail</text>
+        <text x="625" y="133" fill="#94a3b8" font-size="9" text-anchor="middle">widget mode (?widget=1)</text>
+        <text x="625" y="147" fill="#94a3b8" font-size="9" text-anchor="middle">SSO sign-in button</text>
+        <text x="625" y="167" fill="#22d3ee" font-size="8" text-anchor="middle">same engine.js as the panel</text>
+        <text x="625" y="210" fill="#94a3b8" font-size="8" text-anchor="middle">/am-assistant · /am-dev</text>
+
+        <!-- ======== CADDY ======== -->
+        <rect x="790" y="240" width="130" height="56" rx="6" fill="rgba(30, 41, 59, 0.5)" stroke="#94a3b8" stroke-width="1.5"/>
+        <text x="855" y="261" fill="white" font-size="11" font-weight="600" text-anchor="middle">Caddy</text>
+        <text x="855" y="277" fill="#94a3b8" font-size="9" text-anchor="middle">TLS + reverse proxy</text>
+        <text x="855" y="290" fill="#94a3b8" font-size="8" text-anchor="middle">office.bannoe.it</text>
+
+        <!-- ======== LLM ======== -->
+        <rect x="985" y="345" width="185" height="80" rx="6" fill="rgba(251, 146, 60, 0.3)" stroke="#fb923c" stroke-width="1.5"/>
+        <text x="1077" y="369" fill="white" font-size="12" font-weight="600" text-anchor="middle">LLM Provider</text>
+        <text x="1077" y="386" fill="#94a3b8" font-size="9" text-anchor="middle">MiMo v2.6-flash</text>
+        <text x="1077" y="400" fill="#94a3b8" font-size="9" text-anchor="middle">reasoning_effort = none</text>
+        <text x="1077" y="416" fill="#fb923c" font-size="8" text-anchor="middle">directives only, no raw tool calls</text>
+
+        <!-- ======== AGENT BACKEND ======== -->
+        <rect x="180" y="300" width="800" height="260" rx="12" fill="rgba(6, 78, 59, 0.12)" stroke="#34d399" stroke-width="1" stroke-dasharray="8,4"/>
+        <text x="192" y="318" fill="#34d399" font-size="10" font-weight="600">AGENT BACKEND — Python / FastAPI (vam-assistant service: auto-restart · logs /var/log/vam)</text>
+
+        <!-- mcp tool layer -->
+        <rect x="200" y="345" width="250" height="150" rx="8" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
+        <text x="325" y="367" fill="white" font-size="12" font-weight="600" text-anchor="middle">MCP Tool Layer</text>
+        <text x="325" y="385" fill="#94a3b8" font-size="9" text-anchor="middle">35+ tools: envs, deploy, db,</text>
+        <text x="325" y="399" fill="#94a3b8" font-size="9" text-anchor="middle">VCS, SSL, marketplace, logs,</text>
+        <text x="325" y="413" fill="#94a3b8" font-size="9" text-anchor="middle">billing, firewall</text>
+        <text x="325" y="431" fill="#94a3b8" font-size="9" text-anchor="middle">deploy_templates: stack detect</text>
+        <text x="325" y="449" fill="#34d399" font-size="8" text-anchor="middle">jelastic_client: one REST client</text>
+        <text x="325" y="482" fill="#94a3b8" font-size="8" text-anchor="middle">cost & RAM labels (1 cloudlet = 128 MB)</text>
+
+        <!-- agent core -->
+        <rect x="490" y="345" width="250" height="150" rx="8" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
+        <text x="615" y="367" fill="white" font-size="12" font-weight="600" text-anchor="middle">Agent Core</text>
+        <text x="615" y="385" fill="#94a3b8" font-size="9" text-anchor="middle">turn loop + directive protocol</text>
+        <text x="615" y="399" fill="#94a3b8" font-size="9" text-anchor="middle">flows: deploy_app · marketplace</text>
+        <text x="615" y="413" fill="#94a3b8" font-size="9" text-anchor="middle">custom_deploy · env_create</text>
+        <text x="615" y="427" fill="#94a3b8" font-size="9" text-anchor="middle">security_review · insights</text>
+        <text x="615" y="449" fill="#34d399" font-size="8" text-anchor="middle">questions with defaults · recap</text>
+        <text x="615" y="482" fill="#94a3b8" font-size="8" text-anchor="middle">verify-after-deploy is mandatory</text>
+
+        <!-- api surface -->
+        <rect x="760" y="345" width="200" height="150" rx="8" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
+        <text x="860" y="367" fill="white" font-size="12" font-weight="600" text-anchor="middle">API Surface</text>
+        <text x="860" y="385" fill="#94a3b8" font-size="9" text-anchor="middle">/api/chat — SSE stream</text>
+        <text x="860" y="399" fill="#94a3b8" font-size="9" text-anchor="middle">/api/answer — ask/confirm</text>
+        <text x="860" y="413" fill="#94a3b8" font-size="9" text-anchor="middle">/api/envs · /api/insights</text>
+        <text x="860" y="427" fill="#94a3b8" font-size="9" text-anchor="middle">/api/audit · /healthz</text>
+        <text x="860" y="449" fill="#34d399" font-size="8" text-anchor="middle">errors as JSON cards, never silence</text>
+        <text x="860" y="482" fill="#94a3b8" font-size="8" text-anchor="middle">VAP_LLM_* env config</text>
+
+        <!-- safety gates -->
+        <rect x="490" y="505" width="370" height="36" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5"/>
+        <text x="675" y="520" fill="white" font-size="10" font-weight="600" text-anchor="middle">SAFETY GATES (every mutation)</text>
+        <text x="675" y="534" fill="#94a3b8" font-size="8" text-anchor="middle">confirm recap · SSRF guard · secret masking · audit trail</text>
+
+        <!-- ======== PLATFORM ======== -->
+        <rect x="180" y="620" width="540" height="220" rx="12" fill="rgba(251, 191, 36, 0.05)" stroke="#fbbf24" stroke-width="1" stroke-dasharray="8,4"/>
+        <text x="192" y="638" fill="#fbbf24" font-size="10" font-weight="600">VIRTUOZZO VHC / JELASTIC 8.x PLATFORM</text>
+
+        <rect x="200" y="700" width="160" height="70" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5"/>
+        <text x="280" y="723" fill="white" font-size="11" font-weight="600" text-anchor="middle">Keycloak SSO</text>
+        <text x="280" y="739" fill="#94a3b8" font-size="9" text-anchor="middle">PKCE public client</text>
+        <text x="280" y="753" fill="#94a3b8" font-size="8" text-anchor="middle">auth.vhc.virtuozzo.com</text>
+
+        <rect x="390" y="700" width="140" height="70" rx="6" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+        <text x="460" y="723" fill="white" font-size="11" font-weight="600" text-anchor="middle">Platform REST</text>
+        <text x="460" y="739" fill="#94a3b8" font-size="9" text-anchor="middle">getenvs · deploy</text>
+        <text x="460" y="753" fill="#94a3b8" font-size="8" text-anchor="middle">marketplace · billing</text>
+
+        <rect x="555" y="700" width="155" height="70" rx="6" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1.5"/>
+        <text x="632" y="723" fill="white" font-size="11" font-weight="600" text-anchor="middle">Environments</text>
+        <text x="632" y="739" fill="#94a3b8" font-size="9" text-anchor="middle">shared LB + SSL</text>
+        <text x="632" y="753" fill="#94a3b8" font-size="8" text-anchor="middle">*.paas.virtuozzo.cloud</text>
+
+        <!-- ======== TESTS ======== -->
+        <rect x="760" y="620" width="400" height="220" rx="12" fill="rgba(76, 29, 149, 0.12)" stroke="#a78bfa" stroke-width="1" stroke-dasharray="8,4"/>
+        <text x="772" y="638" fill="#a78bfa" font-size="10" font-weight="600">TEST HARNESS</text>
+        <rect x="790" y="690" width="340" height="80" rx="6" fill="rgba(76, 29, 149, 0.4)" stroke="#a78bfa" stroke-width="1.5"/>
+        <text x="960" y="715" fill="white" font-size="11" font-weight="600" text-anchor="middle">Mock Jelastic Platform</text>
+        <text x="960" y="733" fill="#94a3b8" font-size="9" text-anchor="middle">full REST surface + async ops</text>
+        <text x="960" y="749" fill="#94a3b8" font-size="8" text-anchor="middle">browser smoke on real Chromium</text>
+        <text x="960" y="800" fill="#a78bfa" font-size="8" text-anchor="middle">tests never touch a live platform</text>
+
+        <!-- ======== LEGEND ======== -->
+        <text x="30" y="640" fill="white" font-size="10" font-weight="600">Legend</text>
+        <rect x="30" y="652" width="16" height="10" rx="2" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1"/>
+        <text x="52" y="660" fill="#94a3b8" font-size="8">Client surface</text>
+        <rect x="30" y="668" width="16" height="10" rx="2" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1"/>
+        <text x="52" y="676" fill="#94a3b8" font-size="8">Agent backend</text>
+        <rect x="30" y="684" width="16" height="10" rx="2" fill="rgba(120, 53, 15, 0.3)" stroke="#fbbf24" stroke-width="1"/>
+        <text x="52" y="692" fill="#94a3b8" font-size="8">Platform service</text>
+        <rect x="30" y="700" width="16" height="10" rx="2" fill="rgba(251, 146, 60, 0.3)" stroke="#fb923c" stroke-width="1"/>
+        <text x="52" y="708" fill="#94a3b8" font-size="8">LLM</text>
+        <rect x="30" y="716" width="16" height="10" rx="2" fill="rgba(76, 29, 149, 0.4)" stroke="#a78bfa" stroke-width="1"/>
+        <text x="52" y="724" fill="#94a3b8" font-size="8">Test harness</text>
+        <rect x="30" y="732" width="16" height="10" rx="2" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1"/>
+        <text x="52" y="740" fill="#94a3b8" font-size="8">Security / SSO</text>
+        <line x1="30" y1="756" x2="46" y2="756" stroke="#fb7185" stroke-width="1" stroke-dasharray="3,3"/>
+        <text x="52" y="759" fill="#94a3b8" font-size="8">Auth flow</text>
+      </svg>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot cyan"></div>
+          <h3>Client surfaces</h3>
+        </div>
+        <ul>
+          <li>• Chrome MV3 extension: FAB + dock/panel inside the dashboard, zero dashboard changes</li>
+          <li>• Session is captured from the browser (App.Auth) — nothing pasted by hand</li>
+          <li>• Web UI with widget mode and SSO button; shared engine with the panel</li>
+          <li>• Env strip + Insights + Errors & warnings frames; a click starts the chat</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot emerald"></div>
+          <h3>Agent backend</h3>
+        </div>
+        <ul>
+          <li>• FastAPI + SSE streaming, directive protocol (the LLM never calls tools directly)</li>
+          <li>• Guided flows with defaults: marketplace first, custom deploy fallback</li>
+          <li>• 35+ MCP tools with safety gates and an audit trail</li>
+          <li>• Runs as a supervised service — crashes restart in seconds</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot amber"></div>
+          <h3>Platform & security</h3>
+        </div>
+        <ul>
+          <li>• Jelastic REST via one client; platform error codes mapped to friendly cards</li>
+          <li>• SSO: Keycloak PKCE code exchanged server-side for a platform session</li>
+          <li>• Dev envs ride the shared load balancer SSL; Let's Encrypt only for prod/custom domains</li>
+          <li>• 570 tests against a mock platform — live envs are never touched</li>
+        </ul>
+      </div>
+    </div>
+
+    <p class="footer">Virtuozzo AM Assistant • v0.6.1 • office.bannoe.it/am-assistant (live) · /am-dev (dev)</p>
+  </div>
+</body>
+</html>

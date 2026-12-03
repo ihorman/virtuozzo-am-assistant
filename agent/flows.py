@@ -766,6 +766,9 @@ async def deploy_app(ctx: FlowContext) -> None:
     if creating:
         create_args = {"env_name": env_name, "stack": stack,
                        "cloudlets": cloudlets}
+        framework = (detection or {}).get("framework")
+        if framework:
+            create_args["framework"] = framework
         if db:
             create_args["db"] = db
         out = await ctx.run_tool("env_create", create_args, confirmed=True,
@@ -2915,6 +2918,9 @@ async def custom_deploy(ctx: FlowContext) -> None:
     if not await _env_known(ctx, env_name):
         create_args = {"env_name": env_name, "stack": stack,
                        "cloudlets": cloudlets}
+        framework = (detection or {}).get("framework")
+        if framework:
+            create_args["framework"] = framework
         if db:
             create_args["db"] = db
         out = await ctx.run_tool("env_create", create_args, confirmed=True,

@@ -392,6 +392,46 @@ _EXT_LANG = ((".java", "java"), (".kt", "java"), (".py", "python"),
 #: servlet sources need an application server choice, not a plain JRE
 _SERVLET_MARKERS = ("javax.servlet", "jakarta.servlet", "HttpServlet")
 
+#: Spring Boot markers (user: "там же видно, что это springboot" - the
+#: middleware exists on the platform and must be chosen for the app).
+_SPRING_MARKERS = ("org.springframework.boot", "spring-boot-starter",
+                   "@SpringBootApplication", "spring-boot-maven-plugin")
+
+#: nodeType TEMPLATE candidates per language/framework. The VHC ``nodeType``
+#: is a real template id from ``gettemplates`` (verified live: ``tomcat``,
+#: ``nginxphp-dockerized``, ``nodejs``, ``mysql``, ...) - a made-up value like
+#: ``cp``/``java`` makes the platform fall back to its default (nginx) stack,
+#: which is exactly how a Spring Boot app ended up behind nginx.
+TEMPLATE_CANDIDATES = {
+    "springboot": ["springboot", "tomcat"],
+    "servlet": ["tomcat"],
+    "java": ["tomcat", "javaengine", "java"],
+    "node": ["nodejs"],
+    "python": ["python"],
+    "php": ["nginxphp-dockerized", "lemp", "php"],
+    "ruby": ["ruby"],
+    "dotnet": ["dotnet"],
+    "go": ["golang", "go"],
+    "rust": ["rust", "docker"],
+}
+DB_TEMPLATE_CANDIDATES = {
+    "mysql": ["mysql"],
+    "mariadb": ["mariadb-dockerized", "mariadb"],
+    "postgres": ["postgresql", "postgres"],
+    "redis": ["redis"],
+}
+
+
+def template_candidates(stack: str, framework: Optional[str] = None,
+                        *, database: bool = False) -> list:
+    """Best-first nodeType template ids for a stack/framework."""
+    key = (stack or "").split(":", 1)[0].strip().lower()
+    if framework in ("springboot", "servlet"):
+        return list(TEMPLATE_CANDIDATES[framework])
+    if database:
+        return list(DB_TEMPLATE_CANDIDATES.get(key, [key]))
+    return list(TEMPLATE_CANDIDATES.get(key, [key]))
+
 
 def detect_project(files: Mapping[str, str]) -> dict:
     """Manifest/toolchain files -> detection result.
@@ -431,6 +471,12 @@ def detect_project(files: Mapping[str, str]) -> dict:
 
     servlet = any(marker in text for text in files.values()
                   for marker in _SERVLET_MARKERS)
+    spring = any(marker in text for text in files.values()
+                 for marker in _SPRING_MARKERS) or any(
+        path.lower().endswith(("application.yml", "application.yaml",
+                               "application.properties"))
+        and "spring" in text.lower() for path, text in files.items())
+    framework = "springboot" if spring else ("servlet" if servlet else None)
 
     primary = found[0] if found else None
     suggested_stack = None
@@ -455,7 +501,8 @@ def detect_project(files: Mapping[str, str]) -> dict:
             "suggested_runtime_image": suggested_image,
             "suggested_port": suggested_port,
             "confidence": confidence,
-            "servlet": servlet}
+            "servlet": servlet,
+            "framework": framework}
 
 
 # --- archive walking (in memory, capped) ------------------------------------

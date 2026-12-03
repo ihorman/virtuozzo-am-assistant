@@ -416,7 +416,7 @@ def test_custom_deploy_archive_with_diffs(app, state, monkeypatch):
     assert events[-1][0] == "done"
     assert "app" in state.envs
     db_nodes = [n for n in state.envs["app"].nodes if n.node_group == "db"]
-    assert db_nodes and db_nodes[0].node_type == "postgres"
+    assert db_nodes and db_nodes[0].node_type == "postgresql"
 
 
 # --- flow: topology_set (B3) -------------------------------------------------
