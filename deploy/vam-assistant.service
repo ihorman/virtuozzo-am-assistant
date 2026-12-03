@@ -1,0 +1,20 @@
+[Unit]
+Description=Virtuozzo Application Management Assistant backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ihorman
+WorkingDirectory=/opt/vam-assistant
+# VAP_LLM_API_KEY and friends live in this root-owned file (chmod 600).
+EnvironmentFile=/etc/vam/assistant.env
+ExecStart=/usr/bin/python3 -m deploy.serve
+Restart=always
+RestartSec=3
+# a crash loop must not hammer the box
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Install]
+WantedBy=multi-user.target
