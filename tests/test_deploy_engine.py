@@ -118,3 +118,34 @@ def test_deploy_flow_wires_framework_into_env_create(monkeypatch):
     name, args = next((n, a) for n, a in recorded if n == "env_create")
     assert args.get("framework") == "springboot"
     assert args.get("stack") == "java:21"
+
+
+# --- native middleware manifest: build + deploy (user: "still 503") ---------
+
+def test_native_manifest_builds_and_deploys_war_to_tomcat():
+    import yaml
+    from mcp.deploy_templates import (build_native_manifest,
+                                      embedded_scripts)
+    text = build_native_manifest(
+        name="testwarjavaapp", node_type="tomcat", language="java",
+        source={"git_url": "https://github.com/acme/spring-demo.git"},
+        port=8080, cloudlets=8, framework="servlet")
+    manifest = yaml.safe_load(text)
+    assert manifest["nodes"]["cp"]["nodeType"] == "tomcat"
+    scripts = "\n".join(embedded_scripts(text))
+    assert "mvn" in scripts              # the app is BUILT in the node
+    assert "webapps/ROOT.war" in scripts  # ...and deployed to Tomcat
+
+
+def test_native_manifest_runs_spring_boot_jar():
+    import yaml
+    from mcp.deploy_templates import (build_native_manifest,
+                                      embedded_scripts)
+    text = build_native_manifest(
+        name="springapp", node_type="springboot", language="java",
+        source={"git_url": "https://github.com/acme/sb.git"},
+        framework="springboot")
+    manifest = yaml.safe_load(text)
+    assert manifest["nodes"]["cp"]["nodeType"] == "springboot"
+    scripts = "\n".join(embedded_scripts(text))
+    assert "mvn" in scripts and "java -jar" in scripts

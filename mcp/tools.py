@@ -1855,6 +1855,44 @@ async def _h_deploy_any(client: JelasticClient, args: dict) -> dict:
     security.validate_url(source_url)  # SSRF guard
     runtime_image = _opt_str(args, "runtime_image")
     port = _opt_int(args, "port")
+    node_type = _opt_str(args, "node_type") or None
+    framework = _opt_str(args, "framework") or None
+
+    if node_type and node_type != "docker":
+        # Native middleware deploy (springboot/tomcat/...): the app is BUILT
+        # inside the node and deployed to the platform's middleware - never
+        # raw sources, never a wrong fallback stack.
+        language = None
+        detection = None
+        try:
+            detection, _fetched = await _fetch_source(source_url)
+        except (ToolInputError, OperationFailedError,
+                security.SecurityViolation):
+            detection = None
+        if detection:
+            language = ((detection.get("detected") or [{}]) or [{}])[
+                0].get("type")
+            framework = framework or detection.get("framework")
+        if port is None:
+            port = deploy_templates.language_port(language) \
+                if language else 8080
+        source = ({"git_url": source_url}
+                  if deploy_templates.looks_like_git_url(source_url)
+                  else {"archive_url": source_url})
+        manifest = deploy_templates.build_native_manifest(
+            name=env_name, node_type=node_type, language=language or "java",
+            source=source, port=port,
+            cloudlets=_opt_int(args, "cloudlets") or 8,
+            framework=framework)
+        result = await client.install_jps(env_name, manifest,
+                                          skip_node_emails=True)
+        return {"env_name": env_name, "tier": 1, "node_type": node_type,
+                "framework": framework, "language": language,
+                "port": port, "manifest": manifest, "jps": result,
+                "detail": (f"native [{node_type}] deploy installed: the app "
+                           f"builds in the node and deploys to the platform "
+                           f"middleware (asynchronous); verify with "
+                           f"app_healthcheck")}
 
     language = None
     detection = None
@@ -2555,6 +2593,20 @@ TOOLS: dict[str, ToolSpec] = {spec.name: spec for spec in [
             "source_url": SOURCE_URL,
             "runtime_image": RUNTIME_IMAGE,
             "port": APP_PORT,
+            "node_type": {"type": "string",
+                          "description": "Deploy onto a NATIVE platform "
+                                         "middleware template instead of a "
+                                         "docker image: 'springboot', "
+                                         "'tomcat', 'nodejs'... The app is "
+                                         "BUILT in the node (mvn/gradle) and "
+                                         "deployed to the middleware."},
+            "framework": {"type": "string",
+                          "enum": ["springboot", "servlet"],
+                          "description": "Java middleware hint for the "
+                                         "native path."},
+            "cloudlets": {"type": "integer", "minimum": 1, "maximum": 128,
+                          "description": "Cloudlets for the native node. "
+                                         "Default 8."},
         }, ("env_name", "source_url"), mutating=True), _h_deploy_any),
     ToolSpec(
         "db_add",

@@ -788,7 +788,22 @@ async def deploy_app(ctx: FlowContext) -> None:
             return
 
     # deploy the application (tiered routes) -------------------------------
-    if source == "git" and tier == 1:
+    fw = (detection or {}).get("framework")
+    if source in ("git", "archive") and fw in ("springboot", "servlet"):
+        # Java sources must be BUILT and land on the native middleware
+        # (springboot/tomcat) - a raw source push never serves (user: "still
+        # 503 ... automation, building and deploy don't work").
+        from mcp.deploy_templates import template_candidates
+        node_type = template_candidates("java:21", fw)[0]
+        step_args = {"env_name": env_name,
+                     "source_url": git_url or archive_url,
+                     "node_type": node_type, "framework": fw}
+        if deploy_port:
+            step_args["port"] = deploy_port
+        out = await ctx.run_tool("deploy_any", step_args, confirmed=True,
+                                 progress="Building and deploying to the "
+                                          f"{node_type} middleware")
+    elif source == "git" and tier == 1:
         step_args = {"env_name": env_name, "git_url": git_url,
                      "context": "ROOT"}
         branch = str(p.get("branch") or "").strip() or \
@@ -2941,7 +2956,16 @@ async def custom_deploy(ctx: FlowContext) -> None:
             return
 
     # deploy through the tiered routes
-    if source == "git" and tier == 1:
+    fw = (detection or {}).get("framework")
+    if fw in ("springboot", "servlet"):
+        from mcp.deploy_templates import template_candidates
+        node_type = template_candidates("java:21", fw)[0]
+        step_args = {"env_name": env_name, "source_url": raw_url,
+                     "node_type": node_type, "framework": fw}
+        out = await ctx.run_tool("deploy_any", step_args, confirmed=True,
+                                 progress="Building and deploying to the "
+                                          f"{node_type} middleware")
+    elif source == "git" and tier == 1:
         step_args = {"env_name": env_name, "git_url": raw_url,
                      "context": "ROOT"}
         branch = str(p.get("branch") or "").strip() or \

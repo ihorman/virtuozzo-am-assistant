@@ -807,6 +807,56 @@ def build_runtime_manifest(*, name: str, image: str, port: int,
     return render_manifest(manifest)
 
 
+def build_native_manifest(*, name: str, node_type: str, language: str,
+                          source: Mapping[str, str], port: int = 8080,
+                          cloudlets: int = 8,
+                          framework: Optional[str] = None) -> str:
+    """Tier-1 native manifest: REAL middleware node + fetch -> build -> deploy.
+
+    The node is a platform template (``springboot``/``tomcat``); the app is
+    BUILT inside the node (mvn/gradle) and then either dropped into Tomcat's
+    webapps (servlet/WAR - the guide's verified ``/opt/tomcat/webapps`` path)
+    or started as a Spring Boot jar. User: "не работает автоматика, сборка и
+    деплой" - sources alone never serve; the build must run.
+    """
+    lang = _BY_KEY.get(language or "") or {}
+    toolchain = lang.get("toolchain") or ""
+    install = ""
+    if toolchain:
+        install = ("(apt-get update && apt-get -y install " + toolchain +
+                   ") || (yum -y install " + toolchain + ") || true")
+    build = lang.get("build") or "true"
+    build_script = ("set -e\ncd /opt/app\n" +
+                    (install + "\n" if install else "") + build + "\n")
+    actions = [{"cmd [cp]": _run_action(fetch_script(source))},
+               {"cmd [cp]": _run_action(build_script)}]
+    if framework == "servlet":
+        deploy = ("set -e\n"
+                  "rm -rf /opt/tomcat/webapps/ROOT /opt/tomcat/webapps/ROOT.war\n"
+                  "WAR=$(ls /opt/app/target/*.war 2>/dev/null | head -1)\n"
+                  "if [ -n \"$WAR\" ]; then\n"
+                  "  cp \"$WAR\" /opt/tomcat/webapps/ROOT.war\n"
+                  "else\n"
+                  "  cp -a /opt/app /opt/tomcat/webapps/ROOT\n"
+                  "fi\n")
+        actions.append({"cmd [cp]": _run_action(deploy)})
+    else:
+        actions.append({"cmd [cp]": _start_action(
+            start_script(language, port))})
+    manifest = {
+        "type": "install",
+        "jpsType": "install",
+        "name": name,
+        "version": "1.0",
+        "description": f"Generated native deploy ({node_type})",
+        "env": {"PORT": str(int(port))},
+        "nodes": {"cp": {"nodeType": node_type,
+                         "cloudlets": int(cloudlets)}},
+        "actions": {"onInstall": actions},
+    }
+    return render_manifest(manifest)
+
+
 def build_vps_manifest(*, name: str, port: int, source: Mapping[str, str],
                        language: Optional[str] = None,
                        cloudlets: int = 8) -> str:
